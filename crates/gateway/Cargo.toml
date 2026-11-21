@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 agent-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sse-stream = "0.2.6"
 futures-util = { version = "0.3", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 wasm-bindgen = "0.2"

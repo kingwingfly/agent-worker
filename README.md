@@ -93,6 +93,8 @@ cargo test --workspace          # the runner's tests use a scripted stand-in for
 
 Run `npm ci --prefix containers/agent/pi` with Node 24 or newer. `node --test containers/agent/pi/agent.test.mjs` exercises the installed SDK with local provider fixtures, tools and restored chats.
 
+After building the gateway, run `node --test billing/test/mcp-host.mjs` to exercise MCP cold starts, session cleanup and outage recovery in the local Workers runtime.
+
 To exercise the packaged runner, build the gateway and agent image from the repository root. The test sends three Telegram webhook updates through local workerd and Podman. It verifies the Pi process, model replies and conversation recovery after the gateway address changes. The Telegram and model endpoints are local fixtures.
 
 ```sh
@@ -195,9 +197,11 @@ The MCP container's entry point is `mcp-front`, not the MCP server. It starts th
 | your MCP server | `127.0.0.1:8081` (`MCP_FRONT_MCP_ADDR`) | every request except `/file` |
 | the file server | `127.0.0.1:8082` (`MCP_FRONT_FILES_ADDR`) | `/file` |
 
-To run your own server, put its binary in the image built by `containers/mcp/Dockerfile` and name it as the command after `mcp-front`. It must serve streamable HTTP at `/mcp` on the loopback address above; `mcp-front` sets `MCP_FRONT_MCP_ADDR` in its environment for servers that can read it. Requests arrive with `Host: localhost:8080` and an `x-agent-session` header naming the chat, set by the Worker from the verified token.
+To run your own server, put its binary in the image built by `containers/mcp/Dockerfile` and name it as the command after `mcp-front`. It must serve streamable HTTP at `/mcp` on the loopback address above. `mcp-front` sets `MCP_FRONT_MCP_ADDR` in its environment for servers that can read it. Chat requests arrive with `Host: localhost:8080` and an `x-agent-session` header naming the chat, set by the Worker from the verified token.
 
-The port opens only once the MCP server accepts connections, and if the MCP server exits so does `mcp-front`, which stops the container.
+On a cold start, the gateway opens a separate MCP session without a chat header, completes initialization and requests the tool list if the server advertises tools. It asks the server to close the probe session when one was assigned. Concurrent chats share this check. If the server is still unavailable after 30 seconds, the gateway returns HTTP 503. A later request can start a fresh check.
+
+If the MCP server exits, `mcp-front` exits and the container stops. When the replacement server rejects an expired session, a warm Pi agent reconnects and retries the rejected operation once. If a tool that can change data loses its reply, Pi reports that the outcome is unknown so the user can check whether it took effect.
 
 The container's disk and memory are lost when it stops (`MCP_IDLE_TTL_SECS` after the last request). If your server's shared state cannot be rebuilt, persist it elsewhere or keep the container up.
 

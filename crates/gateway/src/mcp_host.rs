@@ -2,14 +2,22 @@
 //! on the first request, forwards requests to it and stops it once nobody has used it for
 //! a while.
 
-use std::{cell::Cell, time::Duration};
-
-use agent_proto::MCP_PORT;
-use worker::{
-    Delay, DurableObject, Env, Request, Response, Result, State, console_error, durable_object,
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
 };
 
-use crate::{config::Config, container_ext, platform::error};
+use agent_proto::MCP_PORT;
+use futures_util::{
+    FutureExt,
+    future::{LocalBoxFuture, Shared},
+};
+use worker::{
+    DurableObject, Env, Fetcher, Request, Response, Result, State, console_error, durable_object,
+};
+
+use crate::{config::Config, container_ext, mcp_probe, platform::error};
 
 pub const MCP_BINDING: &str = "MCP_HOST";
 /// Every agent talks to the same instance.
@@ -18,28 +26,39 @@ pub const MCP_INSTANCE: &str = "shared";
 /// Sessions call it when a turn begins, so the cold start overlaps the first model call.
 pub const WARM_PATH: &str = "/__warm";
 
-const READY_POLL_MS: u64 = 200;
-const READY_ATTEMPTS: u32 = 150;
 const BUSY_RECHECK_MS: u64 = 60_000;
+
+type Probe = Shared<LocalBoxFuture<'static, std::result::Result<(), String>>>;
 
 #[durable_object]
 pub struct McpHostDO {
-    state: State,
+    state: Rc<State>,
     env: Env,
-    /// The server has answered on its port since this object was loaded.
-    ready: Cell<bool>,
+    /// Concurrent callers share the cold probe. Its successful result is cached.
+    probe: RefCell<Option<Probe>>,
     /// Requests whose response headers have not arrived yet.
     in_flight: Cell<u32>,
 }
 
 impl McpHostDO {
-    async fn ensure_ready(&self, cfg: &Config) -> Result<worker::Fetcher> {
+    fn forget(&self, probe: &Probe) {
+        if self
+            .probe
+            .borrow()
+            .as_ref()
+            .is_some_and(|current| current.ptr_eq(probe))
+        {
+            self.probe.take();
+        }
+    }
+
+    async fn ensure_ready(&self, cfg: &Config) -> Result<(Fetcher, Probe)> {
         let container = self
             .state
             .container()
             .ok_or_else(|| error("McpHostDO has no container"))?;
         if !container.running() {
-            self.ready.set(false);
+            self.probe.take();
             // Read at every start, so a secret that was changed is in the next container.
             // A missing one leaves the container stopped: an MCP server without its
             // credentials would only fail later, at the first tool call.
@@ -51,58 +70,64 @@ impl McpHostDO {
             container_ext::start(&container, &vars)?;
         }
         let port = container.get_tcp_port(MCP_PORT)?;
-        if self.ready.get() {
-            return Ok(port);
+        let probe = self
+            .probe
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                mcp_probe::wait(port.clone(), self.state.clone())
+                    .boxed_local()
+                    .shared()
+            })
+            .clone();
+        if let Err(cause) = probe.clone().await {
+            self.forget(&probe);
+            return Err(error(cause));
         }
-        let mut last = String::new();
-        for _ in 0..READY_ATTEMPTS {
-            // Any HTTP answer, even an error status, means the server is listening.
-            let probe = format!("http://localhost:{MCP_PORT}/");
-            match port.fetch(probe, None).await {
-                Ok(_) => {
-                    self.ready.set(true);
-                    return Ok(port);
-                }
-                Err(error) => last = error.to_string(),
+        Ok((port, probe))
+    }
+
+    async fn serve(&self, request: Request) -> Result<Response> {
+        let cfg = Config::load(&self.env)?;
+        // A container that fails its cold probe also gets an idle shutdown.
+        self.state
+            .storage()
+            .set_alarm(Duration::from_millis(cfg.mcp_idle_ttl_ms))
+            .await?;
+        let (port, probe) = match self.ensure_ready(&cfg).await {
+            Ok(ready) => ready,
+            Err(error) => {
+                console_error!("MCP container: {error}");
+                return Response::error("the MCP server is unavailable", 503);
             }
-            Delay::from(Duration::from_millis(READY_POLL_MS)).await;
+        };
+        if request.path() == WARM_PATH {
+            return Response::empty();
         }
-        Err(error(format!(
-            "the MCP server did not start listening ({last})"
-        )))
+
+        let response = port.fetch_request(request).await;
+        if response
+            .as_ref()
+            .map_or(true, |r| matches!(r.status_code(), 502..=504))
+        {
+            self.forget(&probe);
+        }
+        response
     }
 }
 
 impl DurableObject for McpHostDO {
     fn new(state: State, env: Env) -> Self {
         Self {
-            state,
+            state: Rc::new(state),
             env,
-            ready: Cell::new(false),
+            probe: RefCell::default(),
             in_flight: Cell::new(0),
         }
     }
 
     async fn fetch(&self, request: Request) -> Result<Response> {
-        let cfg = Config::load(&self.env)?;
-        let port = match self.ensure_ready(&cfg).await {
-            Ok(port) => port,
-            Err(error) => {
-                console_error!("MCP container: {error}");
-                return Response::error("the MCP server is unavailable", 503);
-            }
-        };
-        // Each request pushes the shutdown out by the idle time.
-        self.state
-            .storage()
-            .set_alarm(Duration::from_millis(cfg.mcp_idle_ttl_ms))
-            .await?;
-        if request.path() == WARM_PATH {
-            return Response::empty();
-        }
-
         self.in_flight.set(self.in_flight.get() + 1);
-        let response = port.fetch_request(request).await;
+        let response = self.serve(request).await;
         self.in_flight.set(self.in_flight.get() - 1);
         response
     }
@@ -116,7 +141,7 @@ impl DurableObject for McpHostDO {
         } else if let Some(container) = self.state.container()
             && container.running()
         {
-            self.ready.set(false);
+            self.probe.take();
             container.destroy(None).await?;
         }
         Response::empty()

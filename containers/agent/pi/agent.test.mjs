@@ -322,3 +322,79 @@ test('Pi tools honor Telegram decisions and the deployed MCP allow-list', async 
   assert.match((await call('AskUserQuestion', { questions: [] })).content[0].text, /Pick/)
   assert.deepEqual(approvals, ['Write', 'Bash', 'mcp__domain__modify', 'AskUserQuestion'])
 })
+
+test('a warm Pi reconnects once on MCP session expiry and reports an uncertain write', async t => {
+  const { sessionTools } = await import('./tools.mjs')
+  let sessionId, failure, handshakes = 0, rejections = 0, writes = 0, resumes = 0
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET') {
+      assert.equal(req.headers['last-event-id'], 'accepted')
+      resumes++
+      res.writeHead(404)
+      return res.end('Session not found')
+    }
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const { id, method, params } = JSON.parse(raw)
+    function reply(result) {
+      res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': sessionId })
+      res.end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    }
+    if (method === 'initialize') {
+      assert.equal(req.headers['mcp-session-id'], undefined)
+      sessionId = 'session-' + ++handshakes
+      return reply({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } })
+    }
+    if (req.headers['mcp-session-id'] !== sessionId || (method === 'tools/call' && failure === 'expired')) {
+      rejections++
+      res.writeHead(404)
+      return res.end('Session not found')
+    }
+    if (method === 'notifications/initialized') {
+      res.writeHead(202)
+      return res.end()
+    }
+    if (method === 'tools/list') return reply({ tools: [{ name: 'send_message', inputSchema: { type: 'object' } }] })
+    assert.equal(method, 'tools/call')
+    if (failure === 'unavailable') {
+      res.writeHead(503)
+      return res.end()
+    }
+    writes++
+    if (failure === 'malformed reply') return reply({ content: 'sent' })
+    if (failure === 'lost reply') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      return res.end('id: accepted\nretry: 1\ndata: \n\n')
+    }
+    reply({ content: [{ type: 'text', text: 'sent' }] })
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const endpoint = { url: 'http://127.0.0.1:' + server.address().port + '/mcp' }
+  const tools = await sessionTools(process.cwd(), { approver: endpoint, domain: endpoint }, ['mcp__domain__send_message'], new Set(), {})
+  const send = () => tools.find(tool => tool.name === 'mcp__domain__send_message').execute('call', {}, new AbortController().signal)
+
+  sessionId = null // A new shared server has forgotten the warm agent's session.
+  await Promise.all([send(), send()])
+  assert.equal(handshakes, 2)
+  assert.equal(writes, 2)
+  failure = 'unavailable'
+  await assert.rejects(send(), /outcome of send_message is unknown/)
+  failure = 'lost reply'
+  await assert.rejects(send(), /outcome of send_message is unknown/)
+  assert.equal(handshakes, 2)
+  assert.equal(writes, 3)
+  assert.equal(resumes, 1)
+  failure = 'malformed reply'
+  await assert.rejects(send(), /outcome of send_message is unknown/)
+  assert.equal(handshakes, 2)
+  assert.equal(writes, 4)
+
+  failure = 'expired'
+  const before = rejections
+  await assert.rejects(send(), /session expired/i)
+  assert.equal(rejections - before, 2)
+  failure = undefined
+  assert.equal((await send()).content[0].text, 'sent')
+  assert.equal(handshakes, 4)
+})

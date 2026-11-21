@@ -17,6 +17,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "sse-stream",
  "wasm-bindgen",
  "worker",
 ]

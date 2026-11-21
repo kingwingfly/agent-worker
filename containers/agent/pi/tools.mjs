@@ -10,6 +10,9 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import {
   McpClient,
+  McpError,
+  McpHttpError,
+  McpSessionExpiredError,
   StreamableHttpTransport,
   normalizeMcpInputSchema,
   toLlmContent,
@@ -55,7 +58,7 @@ async function inWorkspace(cwd, file) {
 
 function connection(config) {
   let pending
-  return async () => {
+  function connect() {
     if (!pending) {
       const client = new McpClient({ name: 'agent-worker', version: '1', requestTimeoutMs: 30000 })
       pending = client
@@ -68,14 +71,28 @@ function connection(config) {
     }
     return pending
   }
+  return async (operation) => {
+    for (let attempt = 0; ; attempt++) {
+      const current = connect()
+      try {
+        return await operation(await current)
+      } catch (err) {
+        // The SDK raises this for a rejected POST with a previously issued session ID.
+        // An interruption after a successful POST is a different error.
+        if (!(err instanceof McpSessionExpiredError)) throw err
+        if (pending === current) pending = undefined
+        if (attempt > 0) throw err
+      }
+    }
+  }
 }
 
 export async function sessionTools(cwd, servers, allow, enabled, model) {
   const approver = connection(servers.approver)
   async function approve(name, input, signal) {
-    const answer = await (
-      await approver()
-    ).callTool('permission_prompt', { tool_name: name, input }, { signal, timeoutMs: 3600000 })
+    const answer = await approver(client =>
+      client.callTool('permission_prompt', { tool_name: name, input }, { signal, timeoutMs: 3600000 }),
+    )
     const decision = JSON.parse(answer.content[0].text)
     if (decision.behavior !== 'allow') throw new Error(decision.message || 'The user denied this action.')
     return decision.updatedInput ?? input
@@ -206,23 +223,33 @@ export async function sessionTools(cwd, servers, allow, enabled, model) {
   }
   if (servers.domain) {
     const domain = connection(servers.domain)
-    async function call(name, input, signal) {
+    async function call(name, input, signal, readOnly = false) {
       const full = 'mcp__domain__' + name
       if (!allow.includes('mcp__domain') && !allow.includes(full)) await approve(full, input, signal)
-      const result = await (await domain()).callTool(name, input, { signal, timeoutMs: 3600000 })
+      const result = await domain(async client => {
+        try {
+          return await client.callTool(name, input, { signal, timeoutMs: 3600000 })
+        } catch (err) {
+          // The SDK also uses -32600 for an invalid *reply*, after a tool may have run.
+          const refused = err instanceof McpHttpError && err.status >= 400 && err.status < 500 && err.status !== 408
+          const invalid = err instanceof McpError && [-32601, -32602].includes(err.code)
+          if (readOnly || refused || invalid) throw err
+          throw new Error(`The outcome of ${name} is unknown. Check whether it took effect before requesting it again.`, { cause: err })
+        }
+      })
       const content = toLlmContent(result).filter((part) => part.type === 'text')
       if (result.isError)
         throw new Error(content.map((part) => part.text).join('\n') || 'Domain tool failed.')
       return { content: content.length ? content : text('The tool returned no text.').content }
     }
     try {
-      for (const tool of await (await domain()).listTools()) {
+      for (const tool of await domain(client => client.listTools())) {
         tools.push({
           name: 'mcp__domain__' + tool.name,
           label: tool.name,
           description: tool.description ?? tool.name,
           parameters: normalizeMcpInputSchema(tool.inputSchema),
-          execute: (id, input, signal) => call(tool.name, input, signal),
+          execute: (id, input, signal) => call(tool.name, input, signal, tool.annotations?.readOnlyHint === true),
         })
       }
     } catch {
@@ -235,7 +262,7 @@ export async function sessionTools(cwd, servers, allow, enabled, model) {
         async execute(id, input, signal) {
           return input.name
             ? call(input.name, input.arguments ?? {}, signal)
-            : text(JSON.stringify(await (await domain()).listTools()))
+            : text(JSON.stringify(await domain(client => client.listTools())))
         },
       })
     }

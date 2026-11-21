@@ -20,6 +20,7 @@ mod bot;
 mod config;
 mod container_ext;
 mod mcp_host;
+mod mcp_probe;
 mod platform;
 mod proxy;
 mod session;
