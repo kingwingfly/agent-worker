@@ -263,7 +263,11 @@ export class BillingLedger extends DurableObject {
   cookie(value, age) { return `${SESSION}=${value}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict` }
   async internal(action, body, now) {
     const book = this.book
-    if (action === 'provider') return book.providerConnection()
+    if (action === 'provider') {
+      const connection = book.providerConnection()
+      const profile = body.include_profile === true ? book.providerProfile() : null
+      return profile ? { ...connection, profile } : connection
+    }
     if (action === 'account') {
       const code = crypto.randomUUID(), hash = await tokenHash(code)
       return this.atomic(() => {

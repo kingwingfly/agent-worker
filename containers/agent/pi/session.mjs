@@ -79,17 +79,32 @@ function transcript(projects, id, cwd, model) {
   return manager
 }
 
-export async function openSession(args) {
+export async function selectModel(args) {
+  if (process.env.AGENT_WORKER_ORIGIN && process.env.AGENT_MODEL_FROM_GATEWAY === 'true') {
+    const url = new URL('/llm/config', process.env.AGENT_WORKER_ORIGIN)
+    const reply = await fetch(url, {
+      headers: { authorization: 'Bearer ' + process.env.AGENT_SESSION_TOKEN },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    })
+    const data = await reply.json().catch(() => null)
+    if (!reply.ok || !data?.model)
+      throw new Error(data?.error?.message || 'The gateway could not load the model configuration. Try again.')
+    return { api: data.api_format, id: data.model, compat: data.chat_compat }
+  }
+  const api = process.env.AGENT_MODEL_API ?? 'anthropic-messages'
+  const id = args.model ?? process.env.AGENT_MODEL ?? (api === 'anthropic-messages' ? 'claude-sonnet-4-5' : '')
+  return { api, id }
+}
+
+export async function openSession(args, selection) {
   const cwd = process.cwd(),
     configDir = process.env.AGENT_CONFIG_DIR ?? '/etc/agent'
-  const api = process.env.AGENT_MODEL_API ?? 'anthropic-messages'
+  const { api } = selection
   if (!['openai-completions', 'openai-responses', 'anthropic-messages'].includes(api))
     throw new Error('Unsupported model API format.')
-  const id = (
-    args.model ??
-    process.env.AGENT_MODEL ??
-    (api === 'anthropic-messages' ? 'claude-sonnet-4-5' : '')
-  ).split('[')[0].trim()
+  const id = selection.id.split('[')[0].trim()
   const hosted = Boolean(process.env.AGENT_WORKER_ORIGIN)
   const origin = hosted ? process.env.AGENT_WORKER_ORIGIN : process.env.PI_BASE_URL
   const keyName = hosted ? 'AGENT_SESSION_TOKEN' : 'PI_API_KEY'
@@ -125,6 +140,7 @@ export async function openSession(args) {
                 supportsDeveloperRole: false,
                 maxTokensField: 'max_tokens',
                 supportsUsageInStreaming: true,
+                ...selection.compat,
               },
             }
           : {}),

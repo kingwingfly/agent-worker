@@ -6,6 +6,8 @@ const schema = [
   'CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, body TEXT NOT NULL)',
   `CREATE TABLE IF NOT EXISTS model_provider (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
     base_url TEXT, api_key TEXT, CHECK ((base_url IS NULL) = (api_key IS NULL)))`,
+  `CREATE TABLE IF NOT EXISTS model_profile (id INTEGER PRIMARY KEY CHECK(id=1), provider TEXT NOT NULL,
+    api_format TEXT NOT NULL, auth_style TEXT NOT NULL, model TEXT NOT NULL, small_model TEXT NOT NULL)`,
   'CREATE TABLE IF NOT EXISTS deposit_addresses (chain TEXT PRIMARY KEY, address TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, created_at INTEGER, wallet_tokens INTEGER NOT NULL, blocked INTEGER DEFAULT 0)',
   `CREATE TABLE IF NOT EXISTS chat_access (user TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'none',
@@ -61,6 +63,20 @@ function providerBase(raw) {
   return url.username || url.password ? null : url.href.replace(/\/+$/, '')
 }
 
+function modelProfile(value) {
+  check(value && typeof value === 'object', 'Choose a provider and a model.')
+  const { provider, api_format, auth_style, model, small_model = '' } = value
+  check(['custom', 'openai', 'anthropic', 'xai', 'deepseek'].includes(provider), 'Choose a provider preset or Custom.')
+  check(['openai-completions', 'openai-responses', 'anthropic-messages'].includes(api_format), 'Choose a supported API protocol.')
+  check(['bearer', 'x-api-key'].includes(auth_style), 'Choose a supported authentication header.')
+  for (const id of [model, small_model]) {
+    check(typeof id === 'string' && id.length <= 256 && !/[^!-~]/u.test(id) && !/[\[\]]/u.test(id),
+      'Use the exact model ID, up to 256 printable characters without spaces or context-window hints.')
+  }
+  check(model.length, 'Enter a primary model ID.')
+  return { provider, api_format, auth_style, model, small_model }
+}
+
 export class Ledger {
   constructor(sql, env = {}) {
     this.sql = sql
@@ -79,9 +95,25 @@ export class Ledger {
 
   providerStatus() {
     const row = this.one('SELECT base_url,revision FROM model_provider WHERE id=1')
-    // A combined deployment can prefill its Wrangler URL. Split Workers may only see the saved URL.
-    return { source: row?.base_url ? 'dashboard' : 'wrangler',
-      base_url: row?.base_url ?? providerBase(this.env.LLM_BASE_URL) ?? '', revision: row?.revision ?? 0 }
+    const profile = this.providerProfile()
+    const status = {
+      source: row?.base_url ? 'dashboard' : 'wrangler',
+      base_url: row?.base_url ?? providerBase(this.env.LLM_BASE_URL) ?? '',
+      revision: row?.revision ?? 0,
+    }
+    if (profile) status.profile = profile
+    // Only a combined deployment can see the gateway's Wrangler model settings.
+    if (this.env.MODEL) status.wrangler_profile = {
+      provider: 'custom',
+      api_format: this.env.LLM_API_FORMAT || 'anthropic-messages',
+      auth_style: this.env.LLM_AUTH_STYLE || 'bearer',
+      model: this.env.MODEL,
+      small_model: this.env.SMALL_MODEL || '',
+    }
+    return status
+  }
+  providerProfile() {
+    return this.one('SELECT provider,api_format,auth_style,model,small_model FROM model_profile WHERE id=1') ?? null
   }
   // Only the gateway's private binding reads the credential-bearing projection.
   providerConnection() {
@@ -90,25 +122,37 @@ export class Ledger {
   configureProvider(body) {
     const current = this.providerStatus()
     check(body.revision === current.revision, 'Provider settings changed. Reload the page before saving.', 409)
-    let base = null, key = null
+    let connection = this.providerConnection()
+    const changesCredentials = body.base_url !== undefined || body.api_key !== undefined
     if (body.use_wrangler === true) {
-      check(body.base_url === undefined && body.api_key === undefined, 'Choose either a dashboard provider or Wrangler settings.')
-    } else {
-      base = providerBase(body.base_url)
+      check(!changesCredentials && body.profile === undefined, 'Choose either dashboard settings or Wrangler settings.')
+      connection = null
+    } else if (changesCredentials) {
+      const base = providerBase(body.base_url)
       check(base, 'Enter an HTTPS base URL without credentials, a query or a fragment.')
-      if (body.api_key === undefined || body.api_key === '') {
+      let key = body.api_key
+      if (key === undefined || key === '') {
         check(current.source === 'dashboard' && new URL(current.base_url).origin === new URL(base).origin,
           'Enter the API key for this provider. A new provider host requires its own key.')
-        key = this.providerConnection().api_key
+        key = connection.api_key
       } else {
-        check(typeof body.api_key === 'string' && body.api_key.length <= 4096 && !/[^!-~]/u.test(body.api_key),
+        check(typeof key === 'string' && key.length <= 4096 && !/[^!-~]/u.test(key),
           'Enter an API key of up to 4096 printable characters without spaces.')
-        key = body.api_key
       }
+      connection = {base_url: base, api_key: key}
+    } else {
+      check(body.profile !== undefined, 'Choose a provider setting to save.')
+    }
+    if (body.use_wrangler === true || body.profile === null) {
+      this.run('DELETE FROM model_profile WHERE id=1')
+    } else if (body.profile !== undefined) {
+      const profile = modelProfile(body.profile)
+      this.run('INSERT OR REPLACE INTO model_profile (id,provider,api_format,auth_style,model,small_model) VALUES (1,?,?,?,?,?)',
+        profile.provider, profile.api_format, profile.auth_style, profile.model, profile.small_model)
     }
     this.run(`INSERT INTO model_provider (id,revision,base_url,api_key) VALUES (1,?,?,?)
       ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,base_url=excluded.base_url,api_key=excluded.api_key`,
-      current.revision + 1, base, key)
+      current.revision + 1, connection?.base_url ?? null, connection?.api_key ?? null)
     return this.providerStatus()
   }
 

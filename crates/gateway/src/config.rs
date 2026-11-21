@@ -6,11 +6,13 @@ use worker::{Env, Result};
 use crate::{calls::ModelApi, platform::error};
 
 /// How the LLM gateway wants its credential presented.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum LlmAuth {
     /// `Authorization: Bearer <key>`
+    #[serde(rename = "bearer")]
     Bearer,
     /// `x-api-key: <key>`
+    #[serde(rename = "x-api-key")]
     ApiKey,
 }
 
@@ -49,6 +51,29 @@ pub struct ModelProvider {
     pub api_key: String,
 }
 
+#[derive(Clone, Deserialize)]
+pub struct ModelProfile {
+    pub api_format: ModelApi,
+    pub auth_style: LlmAuth,
+    pub model: Option<String>,
+    pub small_model: Option<String>,
+    pub provider: String,
+}
+
+impl ModelProfile {
+    pub fn primary(&self) -> Option<&str> {
+        self.model
+            .as_deref()
+            .or_else(|| (self.api_format == ModelApi::Messages).then_some("claude-sonnet-4-5"))
+    }
+}
+
+#[derive(Default)]
+pub struct ProviderOverride {
+    pub connection: Option<ModelProvider>,
+    pub profile: Option<ModelProfile>,
+}
+
 #[derive(Clone)]
 pub struct Config {
     /// Origin agent containers reach this Worker at, without a trailing slash.
@@ -62,10 +87,7 @@ pub struct Config {
     pub token_secret: String,
     /// The Wrangler fallback is usable only when both bindings are present.
     pub model_provider: Option<ModelProvider>,
-    pub model_api: ModelApi,
-    pub llm_auth: LlmAuth,
-    pub model: Option<String>,
-    pub small_model: Option<String>,
+    pub model_profile: ModelProfile,
     pub allowed_users: AllowedUsers,
     pub billing_enabled: bool,
     /// How long an agent container stays warm after a turn.
@@ -167,27 +189,30 @@ impl Config {
                     api_key,
                 },
             ),
-            model_api: match var(env, "LLM_API_FORMAT").as_deref() {
-                None | Some("anthropic-messages") => ModelApi::Messages,
-                Some("openai-completions") => ModelApi::ChatCompletions,
-                Some("openai-responses") => ModelApi::Responses,
-                _ => {
-                    return Err(error(
-                        "LLM_API_FORMAT must be anthropic-messages, openai-completions or openai-responses",
-                    ));
-                }
+            model_profile: ModelProfile {
+                provider: "custom".into(),
+                api_format: match var(env, "LLM_API_FORMAT").as_deref() {
+                    None | Some("anthropic-messages") => ModelApi::Messages,
+                    Some("openai-completions") => ModelApi::ChatCompletions,
+                    Some("openai-responses") => ModelApi::Responses,
+                    _ => {
+                        return Err(error(
+                            "LLM_API_FORMAT must be anthropic-messages, openai-completions or openai-responses",
+                        ));
+                    }
+                },
+                auth_style: match var(env, "LLM_AUTH_STYLE").as_deref() {
+                    None | Some("bearer") => LlmAuth::Bearer,
+                    Some("x-api-key") => LlmAuth::ApiKey,
+                    Some(other) => {
+                        return Err(error(format!(
+                            "LLM_AUTH_STYLE must be bearer or x-api-key, not {other}"
+                        )));
+                    }
+                },
+                model: var(env, "MODEL"),
+                small_model: var(env, "SMALL_MODEL"),
             },
-            llm_auth: match var(env, "LLM_AUTH_STYLE").as_deref() {
-                None | Some("bearer") => LlmAuth::Bearer,
-                Some("x-api-key") => LlmAuth::ApiKey,
-                Some(other) => {
-                    return Err(error(format!(
-                        "LLM_AUTH_STYLE must be bearer or x-api-key, not {other}"
-                    )));
-                }
-            },
-            model: var(env, "MODEL"),
-            small_model: var(env, "SMALL_MODEL"),
             allowed_users: AllowedUsers::parse(var(env, "ALLOWED_TG_USERS").as_deref()),
             billing_enabled: match var(env, "BILLING_ENABLED").as_deref() {
                 None | Some("false") => false,

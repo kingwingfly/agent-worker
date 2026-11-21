@@ -5,12 +5,13 @@ mod telegram;
 pub use telegram::{intercept, payment_update};
 
 use agent_proto::TurnResult;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use wasm_bindgen::JsValue;
 use worker::{Env, Headers, Method, RequestInit, Response, Result};
 
 use crate::{
-    config::ModelProvider,
+    config::{ModelProfile, ModelProvider, ProviderOverride},
     platform::{error, expect_ok},
 };
 
@@ -29,12 +30,29 @@ async fn post(env: &Env, action: &str, body: Value) -> Result<Response> {
         .await
 }
 
-pub async fn provider(env: &Env) -> Result<Option<ModelProvider>> {
-    let mut response = post(env, "provider", json!({})).await?;
+pub async fn provider(env: &Env) -> Result<ProviderOverride> {
+    #[derive(Deserialize)]
+    struct Saved {
+        base_url: Option<String>,
+        api_key: Option<String>,
+        profile: Option<ModelProfile>,
+    }
+    let mut response = post(env, "provider", json!({"include_profile":true})).await?;
     if response.status_code() != 200 {
         return Err(error("provider settings unavailable"));
     }
-    response.json().await
+    let Some(saved) = response.json::<Option<Saved>>().await? else {
+        return Ok(ProviderOverride::default());
+    };
+    let connection = match (saved.base_url, saved.api_key) {
+        (Some(base_url), Some(api_key)) => Some(ModelProvider { base_url, api_key }),
+        (None, None) if saved.profile.is_some() => None,
+        _ => return Err(error("incomplete dashboard provider settings")),
+    };
+    Ok(ProviderOverride {
+        connection,
+        profile: saved.profile,
+    })
 }
 
 pub async fn member_allowed(env: &Env, user: &str) -> Result<bool> {

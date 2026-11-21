@@ -183,34 +183,85 @@ byId("deposit-form").addEventListener("submit", event => {
 });
 
 const providerForm = byId("provider-form");
-let providerRevision;
+const providerFields = providerForm.elements;
+const providerPresets = {
+  openai: {base_url: "https://api.openai.com/v1", api_format: "openai-responses", auth_style: "bearer"},
+  anthropic: {base_url: "https://api.anthropic.com", api_format: "anthropic-messages", auth_style: "x-api-key"},
+  xai: {base_url: "https://api.x.ai/v1", api_format: "openai-responses", auth_style: "bearer"},
+  deepseek: {base_url: "https://api.deepseek.com", api_format: "openai-completions", auth_style: "bearer"},
+};
+let providerState;
+function showModelFields(profile) {
+  const fields = byId("provider-model-fields");
+  fields.hidden = fields.disabled = !providerFields.preset.value;
+  providerFields.api_format.value = profile?.api_format || "openai-completions";
+  providerFields.auth_style.value = profile?.auth_style || "bearer";
+  providerFields.model.value = profile?.model || "";
+  providerFields.small_model.value = profile?.small_model || "";
+}
 function showProvider(data) {
   const saved = data.source === "dashboard";
-  providerRevision = data.revision;
-  providerForm.elements.base_url.value = data.base_url;
-  providerForm.elements.api_key.value = "";
-  providerForm.elements.api_key.required = !saved;
-  byId("provider-source").textContent = saved ? "Using the provider saved in this dashboard." : "Using the gateway’s Wrangler settings.";
+  providerState = data;
+  providerFields.preset.value = data.profile?.provider || "";
+  showModelFields(data.profile || data.wrangler_profile);
+  providerFields.base_url.value = data.base_url;
+  providerFields.api_key.value = "";
+  byId("provider-source").textContent = (saved ? "Dashboard credentials." : "Wrangler credentials.") +
+    (data.profile ? " Dashboard model settings." : " Wrangler model settings." + (data.wrangler_profile ? " Current model is " + data.wrangler_profile.model + "." : ""));
   byId("provider-key-hint").textContent = saved
-    ? "Leave blank to keep the saved key. Enter a key when changing the host or port. Switching to Wrangler clears the dashboard pair."
-    : "Enter the base URL and key together to use them for the next model call. The saved key is write-only.";
-  byId("provider-wrangler").hidden = !saved;
+    ? "Leave the key blank to keep it for this host and port. Use Wrangler settings clears all dashboard overrides."
+    : "Keep these fields unchanged to use Wrangler credentials, or enter a base URL and a write-only API key.";
+  byId("provider-wrangler").hidden = !saved && !data.profile;
   byId("provider-fields").disabled = false;
 }
+providerFields.preset.addEventListener("change", () => {
+  const name = providerFields.preset.value;
+  const preset = providerPresets[name];
+  const previous = providerState.profile || providerState.wrangler_profile;
+  if (!preset) {
+    if (!name) {
+      providerFields.base_url.value = providerState.base_url;
+      providerFields.api_key.value = "";
+    }
+    showModelFields(name ? previous : providerState.wrangler_profile);
+    return;
+  }
+  const apiRoot = url => name === "deepseek" ? url : url.replace(/\/+$/, "").replace(/\/v1$/, "");
+  if (apiRoot(providerFields.base_url.value) !== apiRoot(preset.base_url)) {
+    providerFields.api_key.value = "";
+    providerFields.base_url.value = preset.base_url;
+  }
+  showModelFields(previous?.provider === name ? previous : preset);
+});
 providerForm.addEventListener("submit", async event => {
   event.preventDefault();
   const fields = byId("provider-fields");
   if (fields.disabled) return;
   const version = viewVersion;
   const reset = event.submitter === byId("provider-wrangler");
-  const payload = reset ? {use_wrangler: true} : {base_url: providerForm.elements.base_url.value.trim(), api_key: providerForm.elements.api_key.value};
+  const payload = {revision: providerState.revision};
+  if (reset) payload.use_wrangler = true;
+  else {
+    payload.profile = providerFields.preset.value ? {
+      provider: providerFields.preset.value,
+      api_format: providerFields.api_format.value,
+      auth_style: providerFields.auth_style.value,
+      model: providerFields.model.value.trim(),
+      small_model: providerFields.small_model.value.trim(),
+    } : null;
+    const baseUrl = providerFields.base_url.value.trim();
+    if (baseUrl !== providerState.base_url || providerFields.api_key.value) {
+      payload.base_url = baseUrl;
+      payload.api_key = providerFields.api_key.value;
+    }
+  }
   fields.disabled = true;
   notice();
   try {
-    const data = await api(base + "/provider", {...payload, revision: providerRevision});
+    const data = await api(base + "/provider", payload);
     if (version !== viewVersion) return;
     showProvider(data);
-    notice(reset ? "Dashboard credentials cleared. New model calls use Wrangler settings." : "Provider saved. It applies to the next model call.");
+    notice(reset ? "The gateway will use Wrangler settings." : "Provider saved. New chat turns use these model settings.");
   } catch (error) {
     if (version === viewVersion) notice(error.message, true);
   } finally {

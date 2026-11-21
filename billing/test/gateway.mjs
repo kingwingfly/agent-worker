@@ -89,7 +89,10 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
         return Response.json({ok:true,result:{message_id:sent.length}})
       }
       assert.ok(['model.test','dashboard-model.test'].includes(url.hostname))
-      models.push({host:url.hostname,path:url.pathname,query:url.search,body,auth:req.headers.get('authorization')})
+      models.push({host:url.hostname,path:url.pathname,query:url.search,body,auth:req.headers.get('authorization'),apiKey:req.headers.get('x-api-key')})
+      if (url.pathname.startsWith('/switch/') && !url.pathname.endsWith('/count_tokens')) {
+        return Response.json({usage:{input_tokens:4,output_tokens:3}})
+      }
       if (url.pathname.startsWith('/redirect/')) return Response.redirect('https://model.test/v1/responses', 307)
       if (url.pathname === '/v1/responses') {
         assert.equal(url.hostname, 'dashboard-model.test')
@@ -332,6 +335,48 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   for(let i=0;i<50 && await balance()!==beforeChat-36;i++) await new Promise(resolve=>setTimeout(resolve,20))
   assert.equal(await balance(),beforeChat-36)
 
+  // One warm chat uses the dashboard's choice for both discovery and model admission.
+  const discovery = 'https://agent.test/llm/config'
+  const selection = () => chat.fetch(discovery,{headers})
+  assert.equal((await chat.fetch(discovery)).status,401)
+  await setProvider({use_wrangler:true})
+  const inherited = {provider:'custom',api_format:'anthropic-messages',auth_style:'x-api-key',model:'custom/large',small_model:''}
+  await setProvider({profile:inherited})
+  assert.deepEqual(await (await selection()).json(),{api_format:'anthropic-messages',model:'custom/large'})
+  const call = (path,body) => chat.fetch('https://agent.test/llm/v1/'+path,post(body,headers))
+  const messages = {messages:[{role:'user',content:'switch test'}],max_tokens:12}
+  let switched = await call('messages',{...messages,model:'custom/large'})
+  assert.equal(switched.status,200,await switched.text())
+  assert.equal(models.at(-1).host,'model.test')
+  assert.equal(models.at(-1).apiKey,'test-model-key')
+  for (const [provider, api_format, auth_style, path] of [
+    ['openai','openai-responses','bearer','responses'], ['anthropic','anthropic-messages','x-api-key','messages'],
+    ['xai','openai-responses','bearer','responses'], ['deepseek','openai-completions','bearer','chat/completions'],
+    ['custom','openai-completions','x-api-key','chat/completions']
+  ]) {
+    const model = provider+'/fixture', api_key = 'test-'+provider
+    const prefix = provider==='deepseek' ? '/switch' : provider==='custom' ? '/switch/v1beta/openai' : '/switch/v1'
+    await setProvider({base_url:'https://dashboard-model.test'+prefix,api_key,profile:{provider,api_format,auth_style,model,small_model:''}})
+    const meta = await selection()
+    assert.match(meta.headers.get('cache-control'),/no-store/)
+    const expected = {api_format,model}
+    if (provider === 'deepseek') expected.chat_compat = {thinkingFormat:'deepseek',requiresReasoningContentOnAssistantMessages:true}
+    assert.deepEqual(await meta.json(),expected)
+    const before = models.length
+    const body = path === 'responses' ? {model,input:'switch test',max_output_tokens:32} : {model,...messages}
+    assert.equal((await call(path,{...body,model:'large'})).status,403)
+    assert.equal((await call(path==='responses'?'messages':'responses',body)).status,404)
+    assert.equal(models.length,before)
+    switched = await call(path,body)
+    assert.equal(switched.status,200,await switched.text())
+    assert.equal(models.at(-1).path,prefix+'/'+path)
+    assert.equal(models.at(-1).body.model,model)
+    for (const sent of models.slice(before)) {
+      assert.equal(sent.auth,auth_style==='bearer'?'Bearer '+api_key:null)
+      assert.equal(sent.apiKey,auth_style==='x-api-key'?api_key:null)
+    }
+    assert.equal(models.length-before,path==='messages'?2:1)
+  }
   // With no billing binding, the original proxy never issues a pre-count or reduces max_tokens.
   const before=models.length
   assert.equal((await ask(free)).status,200)

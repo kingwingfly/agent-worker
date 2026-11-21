@@ -11,10 +11,13 @@
 use serde::{Deserialize, Serialize};
 
 /// Only the API selected by the deployer can be reached with a session token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum ModelApi {
+    #[serde(rename = "anthropic-messages")]
     Messages,
+    #[serde(rename = "openai-completions")]
     ChatCompletions,
+    #[serde(rename = "openai-responses")]
     Responses,
 }
 

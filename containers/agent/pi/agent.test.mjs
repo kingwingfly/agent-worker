@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { createInterface } from 'node:readline'
 import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -86,6 +87,66 @@ function responsesStream(res) {
     res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n')
   res.end()
 }
+test('a warm agent switches dashboard protocols and resumes the same transcript', {timeout:45000}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'pi-provider-switch-'))
+  t.after(() => rm(dir, {recursive:true, force:true}))
+  await mkdir(join(dir,'projects'))
+  await writeFile(join(dir,'managed-settings.json'),JSON.stringify({permissions:{allow:[]}}))
+  let selection, unavailable = false
+  const calls = []
+  const server = createServer(async (req,res) => {
+    if (req.url === '/llm/config') {
+      assert.equal(req.headers.authorization,'Bearer session-fixture')
+      res.writeHead(unavailable ? 503 : 200,{'content-type':'application/json'})
+      return res.end(JSON.stringify(selection))
+    }
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    calls.push({path:req.url.split('?')[0],body:JSON.parse(raw)})
+    res.writeHead(200,{'content-type':'text/event-stream'})
+    if (selection.api_format === 'anthropic-messages') messagesStream(res)
+    else if (selection.api_format === 'openai-responses') responsesStream(res)
+    else chatStream(res,false)
+  }).listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(() => server.close())
+  const child = spawn(process.execPath,[entry,'--session-id',id,'--mcp-config','{"mcpServers":{"approver":{"url":"http://127.0.0.1:1/mcp"}}}','--tools','Read'],{
+    cwd:dir, env:{...process.env,AGENT_CONFIG_DIR:dir,AGENT_STATE_DIR:dir,AGENT_MODEL:'stale-model',
+      AGENT_WORKER_ORIGIN:'http://127.0.0.1:'+server.address().port,AGENT_SESSION_TOKEN:'session-fixture',AGENT_MODEL_FROM_GATEWAY:'true'}
+  })
+  t.after(() => child.kill())
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]()
+  async function turn(text) {
+    child.stdin.write(JSON.stringify({type:'user',uuid:text,message:{content:[{type:'text',text}]}})+'\n')
+    for (;;) {
+      const frame = await lines.next()
+      assert.equal(frame.done,false,'agent exited before returning a result')
+      const event = JSON.parse(frame.value)
+      if (event.type === 'result') return event
+    }
+  }
+  for (const [provider,api_format,path] of [['anthropic','anthropic-messages','messages'],
+    ['openai','openai-responses','responses'],['deepseek','openai-completions','chat/completions'],['openai','openai-completions','chat/completions']]) {
+    selection = {api_format,model:provider+'-test'}
+    if (provider === 'deepseek') selection.chat_compat = {thinkingFormat:'deepseek',requiresReasoningContentOnAssistantMessages:true}
+    if (provider === 'openai' && api_format === 'openai-completions') selection.chat_compat = {maxTokensField:'max_completion_tokens'}
+    const result = await turn('turn for '+provider+' '+api_format)
+    assert.equal(result.is_error,false,result.result)
+    assert.equal(calls.at(-1).path,'/llm/v1/'+path)
+    assert.equal(calls.at(-1).body.model,selection.model)
+    assert.match(JSON.stringify(calls.at(-1).body),/turn for anthropic/)
+    if (provider === 'deepseek') assert.deepEqual(calls.at(-1).body.thinking,{type:'disabled'})
+    if (provider === 'openai' && api_format === 'openai-completions') assert.ok(calls.at(-1).body.max_completion_tokens > 0)
+  }
+  const before = calls.length
+  unavailable = true
+  assert.equal((await turn('lookup unavailable')).is_error,true)
+  assert.equal(calls.length,before)
+  unavailable = false
+  assert.equal((await turn('recovered')).is_error,false)
+  child.stdin.end()
+})
+
 for (const api of ['openai-completions', 'openai-responses', 'anthropic-messages'])
   test(api + ' answers, streams and resumes a restored chat', async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'pi-agent-test-'))

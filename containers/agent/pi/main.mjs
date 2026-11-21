@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline'
-import { openSession } from './session.mjs'
+import { openSession, selectModel } from './session.mjs'
 import { displayName } from './tools.mjs'
 
 const args = {}
@@ -8,8 +8,8 @@ for (let n = 2; n < process.argv.length; n += 2) args[process.argv[n].slice(2)] 
 const send = (message) => process.stdout.write(JSON.stringify(message) + '\n')
 const stream = (event) => send({ type: 'stream_event', event })
 const maxTurns = Number(args['max-turns'] ?? 60)
-let session,
-  interrupted = false
+let session, activeModel
+let interrupted = false
 process.on('SIGINT', () => {
   interrupted = true
   if (session) session.agent.abort()
@@ -18,6 +18,25 @@ process.on('SIGINT', () => {
 
 async function answer(request) {
   send({ type: 'user', uuid: request.uuid, isReplay: true })
+  try {
+    const model = await selectModel(args)
+    const modelKey = JSON.stringify(model)
+    if (!session || modelKey !== activeModel) {
+      session?.dispose()
+      session = undefined
+      session = await openSession(args, model)
+      activeModel = modelKey
+    }
+    if (interrupted) {
+      send({ type: 'result', subtype: 'interrupted', is_error: true, result: 'Interrupted by the user.' })
+      interrupted = false
+      return
+    }
+  } catch (error) {
+    send({ type: 'result', subtype: 'error_during_execution', is_error: true, result: error.message })
+    interrupted = false
+    return
+  }
   let last,
     turns = 0,
     capped = false
@@ -85,11 +104,11 @@ async function answer(request) {
 const lines = createInterface({ input: process.stdin })
 const input = lines[Symbol.asyncIterator]()
 try {
-  session = await openSession(args)
   const accept = async (line) => {
     const request = JSON.parse(line)
     if (request.type === 'control_request') {
-      session.setThinkingLevel(request.request.settings.effortLevel ?? 'off')
+      args.effort = request.request.settings.effortLevel ?? 'off'
+      session?.setThinkingLevel(args.effort)
       send({ type: 'control_response', response: { subtype: 'success', request_id: request.request_id } })
     } else if (request.type === 'user') await answer(request)
   }

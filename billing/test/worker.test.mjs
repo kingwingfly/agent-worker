@@ -153,6 +153,24 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
     assert.deepEqual(await data(await change({revision:3, use_wrangler:true})), {...initial, revision:4})
     assert.equal(await connection(), null)
     assert.equal((await change({revision:0, base_url:base, api_key:key})).status, 409)
+    const profile = {provider:'deepseek', api_format:'openai-completions', auth_style:'bearer', model:'vendor/model:latest', small_model:''}
+    for (const invalid of [{provider:'typo'}, {api_format:'unknown'}, {auth_style:'cookie'}, {model:''}, {small_model:123}]) {
+      assert.equal((await change({revision:4, base_url:base, api_key:key, profile:{...profile,...invalid}})).status, 400)
+    }
+    assert.deepEqual(await data(await adminGet(path)), {...initial, revision:4})
+    assert.deepEqual(await data(await change({revision:4, profile})), {...initial, profile, revision:5})
+    const runtime = async () => data(await gateway('/provider',{include_profile:true}))
+    assert.deepEqual(await runtime(), {profile})
+    assert.equal(await connection(), null)
+    await data(await change({revision:5, base_url:base, api_key:key}))
+    assert.deepEqual(await runtime(), {base_url:base, api_key:key, profile})
+    assert.deepEqual(await connection(), {base_url:base, api_key:key})
+    assert.equal((await change({revision:5, profile:null})).status,409)
+    await data(await change({revision:6, profile:null}))
+    assert.deepEqual(await runtime(), {base_url:base, api_key:key})
+    await data(await change({revision:7, profile}))
+    assert.deepEqual(await data(await change({revision:8, use_wrangler:true})), {...initial, revision:9})
+    assert.equal(await runtime(),null)
   })
 
   assert.deepEqual((await data(await get('/api/account',customer))).chains,[])

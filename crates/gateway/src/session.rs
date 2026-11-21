@@ -1375,13 +1375,16 @@ impl Inner {
         let mut vars = vec![
             (runner_env::WORKER_ORIGIN, cfg.public_origin.as_str()),
             (runner_env::SESSION_TOKEN, token.as_str()),
-            (runner_env::MODEL_API, cfg.model_api.name()),
+            (runner_env::MODEL_API, cfg.model_profile.api_format.name()),
             (runner_env::CLAUDE_SESSION_ID, claude_session_id.as_str()),
         ];
-        if let Some(model) = &cfg.model {
+        if cfg.billing_enabled {
+            vars.push((runner_env::MODEL_FROM_GATEWAY, "true"));
+        }
+        if let Some(model) = &cfg.model_profile.model {
             vars.push((runner_env::MODEL, model));
         }
-        if let Some(model) = &cfg.small_model {
+        if let Some(model) = &cfg.model_profile.small_model {
             vars.push((runner_env::SMALL_MODEL, model));
         }
         container_ext::start(container, &vars)?;

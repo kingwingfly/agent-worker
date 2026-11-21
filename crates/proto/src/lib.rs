@@ -23,6 +23,8 @@ pub mod env {
     /// UUID used as the Claude session id.
     pub const CLAUDE_SESSION_ID: &str = "AGENT_CLAUDE_SESSION_ID";
     pub const MODEL_API: &str = "AGENT_MODEL_API";
+    /// Ask the gateway for the current protocol and model before each chat turn.
+    pub const MODEL_FROM_GATEWAY: &str = "AGENT_MODEL_FROM_GATEWAY";
     /// Model id as the LLM gateway names it.
     pub const MODEL: &str = "AGENT_MODEL";
     /// Model id for background requests (titles, summaries).

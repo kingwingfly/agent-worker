@@ -15,6 +15,7 @@ fn merge(total: &mut Usage, reported: &Value) {
     if let Some(input) = reported["prompt_tokens"].as_u64() {
         let cached = reported["prompt_tokens_details"]["cached_tokens"]
             .as_u64()
+            .or_else(|| reported["prompt_cache_hit_tokens"].as_u64())
             .unwrap_or(0)
             .min(input);
         total.input_tokens = input - cached;
@@ -219,5 +220,16 @@ mod tests {
         assert_eq!((usage.input_tokens, usage.output_tokens), (9, 3));
         assert_eq!(json_usage(b"{\"input_tokens\": 5}"), Usage::default());
         assert_eq!(json_usage(b"<html>"), Usage::default());
+        let deepseek = json_usage(
+            br#"{"usage":{"prompt_tokens":12,"prompt_cache_hit_tokens":5,"completion_tokens":3}}"#,
+        );
+        assert_eq!(
+            (
+                deepseek.input_tokens,
+                deepseek.cache_read_input_tokens,
+                deepseek.output_tokens
+            ),
+            (7, 5, 3)
+        );
     }
 }

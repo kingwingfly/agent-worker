@@ -195,9 +195,30 @@
       <form id="provider-form" method="post" action="/admin/api/provider" autocomplete="off">
         <fieldset id="provider-fields" class="panel stack" disabled>
           <p class="summary-line" id="provider-source" role="status"></p>
-          <label>Base URL (LLM_BASE_URL)
-            <input type="url" name="base_url" placeholder="https://api.example.com/v1" required maxlength="2048" spellcheck="false" autocapitalize="none">
+          <label>Provider preset
+            <select name="preset">
+              <option value="">Use Wrangler model settings</option>
+              <option value="openai">OpenAI</option><option value="anthropic">Anthropic (Claude)</option>
+              <option value="xai">xAI (Grok)</option><option value="deepseek">DeepSeek</option>
+              <option value="custom">Custom compatible provider</option>
+            </select>
           </label>
+          <fieldset class="fields" id="provider-model-fields" disabled hidden>
+            <label>API protocol <select name="api_format">
+              <option value="openai-responses">OpenAI Responses</option>
+              <option value="openai-completions">OpenAI Chat Completions</option>
+              <option value="anthropic-messages">Anthropic Messages</option>
+            </select></label>
+            <label>Authentication <select name="auth_style">
+              <option value="bearer">Authorization Bearer</option><option value="x-api-key">x-api-key</option>
+            </select></label>
+            <label>Primary model ID <input name="model" required maxlength="256" spellcheck="false" autocapitalize="none" placeholder="Exact model ID from your provider"></label>
+            <label>Secondary model ID (optional) <input name="small_model" maxlength="256" spellcheck="false" autocapitalize="none"></label>
+          </fieldset>
+          <label>Base URL (LLM_BASE_URL)
+            <input type="url" name="base_url" placeholder="https://api.example.com/v1" aria-describedby="provider-url-hint" maxlength="2048" spellcheck="false" autocapitalize="none">
+          </label>
+          <p id="provider-url-hint" class="hint">For a custom provider, enter its full API base path, including /v1 if the provider uses it.</p>
           <label>API key (LLM_API_KEY)
             <input type="password" name="api_key" maxlength="4096" autocomplete="new-password" spellcheck="false" autocapitalize="none" aria-describedby="provider-key-hint">
           </label>

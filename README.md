@@ -163,15 +163,17 @@ With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in fr
 
 ### The LLM gateway
 
-Set `MODEL`, `LLM_API_FORMAT` and the provider’s authentication style in Wrangler. Supply `LLM_BASE_URL` and the Worker secret `LLM_API_KEY` there, or, with billing enabled, save both in **Admin → Model provider**. A dashboard-only deployment can omit the URL and remove `LLM_API_KEY` from the gateway’s `[secrets].required` list. The gateway uses a saved pair starting with the next model request. Use the provider’s HTTPS endpoint, with an optional trailing `/v1`. Choose the format implemented by that endpoint.
+With billing enabled, open **Admin → Model provider** and choose **OpenAI**, **Anthropic (Claude)**, **xAI (Grok)**, **DeepSeek**, or **Custom compatible provider**. Each named preset fills in the endpoint, API protocol and authentication header. Enter the exact model ID available to your API account and its key. You can edit the suggested values and allow a secondary model. Saving takes effect for the next chat turn, including in a warm conversation. Existing history and files carry forward.
+
+Wrangler can also supply the model, protocol, authentication style and credentials. You can override just the model settings against an inherited connection, or use dashboard credentials with Wrangler model settings. **Use Wrangler settings** restores the deployment configuration. A dashboard-only deployment can omit the URL and remove `LLM_API_KEY` from the gateway’s `[secrets].required` list.
 
 | Provider API | `LLM_API_FORMAT` | Model endpoint |
 | --- | --- | --- |
-| Grok, OpenAI and compatible gateways offering Chat Completions | `openai-completions` | `POST /v1/chat/completions` |
+| DeepSeek and compatible gateways offering Chat Completions | `openai-completions` | `POST /v1/chat/completions` |
 | Grok, OpenAI and compatible gateways offering Responses | `openai-responses` | `POST /v1/responses` |
 | Anthropic or a Messages-compatible gateway | `anthropic-messages` | `POST /v1/messages` |
 
-For direct xAI, use `https://api.x.ai`, the model ID available to your API account and bearer authentication. For a reseller, use its URL, exact model ID and advertised API format. The endpoint must support streaming and function calls. Paid operation also requires usage reporting. Responses uses inline history with storage disabled. The operator supplies one API credential regardless of how many users chat. [xAI Responses](https://docs.x.ai/developers/rest-api-reference/inference/responses) · [Pi custom providers](https://docs.pi.dev/latest/custom-provider)
+For a reseller, enter its full HTTPS API base path, model ID and advertised protocol. The custom preset appends the protocol endpoint directly to that base. The OpenAI, Anthropic and xAI presets also accept a bare origin and supply `/v1`. The endpoint must support streaming and function calls. Paid operation also requires usage reporting. Responses uses inline history with storage disabled. [OpenAI Responses](https://platform.openai.com/docs/api-reference/responses/create) · [Claude API](https://platform.claude.com/docs/en/api/overview) · [xAI Responses](https://docs.x.ai/developers/rest-api-reference/inference/responses) · [DeepSeek API](https://api-docs.deepseek.com/)
 
 The Worker meters each request, including calls after tools run. Anthropic paid mode counts input through `/v1/messages/count_tokens`. For OpenAI-compatible endpoints it reserves against serialized UTF-8 request size plus framing and caps output to the available balance. It settles using reported input, cached input and output. A small wallet can therefore need more funds to start a large prompt than the final charge.
 
@@ -280,8 +282,8 @@ To try a change without building the image, install Chromium or Chrome and Pytho
 |---|---|---|
 | `PUBLIC_ORIGIN` | required | Where containers reach the Worker |
 | `LLM_BASE_URL`, `LLM_API_KEY` | required for model calls unless saved in the dashboard | Provider base URL and its API key. Store the Wrangler key as a secret. |
-| `LLM_API_FORMAT` | `anthropic-messages` | `anthropic-messages`, `openai-completions` or `openai-responses` |
-| `LLM_AUTH_STYLE` | `bearer` | `bearer` or `x-api-key` |
+| `LLM_API_FORMAT` | `anthropic-messages` | Wrangler protocol. The dashboard can select Anthropic Messages, OpenAI Chat Completions or OpenAI Responses. |
+| `LLM_AUTH_STYLE` | `bearer` | `bearer` or `x-api-key`. The dashboard model settings can override this. |
 | `MODEL`, `SMALL_MODEL` | deployment-specific | Set `MODEL` to the upstream model ID. `SMALL_MODEL` is an optional secondary ID allowed by the proxy. |
 | `ALLOWED_TG_USERS` | nobody | Admission with billing disabled. Comma-separated user IDs or `*`. The billing dashboard controls admission when enabled |
 | `IDLE_TTL_SECS` | 120 | How long a container stays warm after answering |

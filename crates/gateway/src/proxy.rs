@@ -274,37 +274,7 @@ async fn forward(
     let url = request.url()?;
     let path = url.path().strip_prefix("/llm").unwrap_or_default();
     let method = request.method();
-    // Both refusals are logged: a version of Claude Code that came to need another
-    // address or model would otherwise fail without a trace of why.
-    if !cfg.model_api.admits(method.as_ref(), path) {
-        console_error!("{session}: refused {method} {path}, which is not a model call");
-        return refused(404, "not_found_error", "There is nothing at this address.");
-    }
-    let mut body = request.bytes().await?;
-    let model = cfg
-        .model
-        .as_deref()
-        .or_else(|| (cfg.model_api == calls::ModelApi::Messages).then_some("claude-sonnet-4-5"));
-    if !calls::names_a_configured_model(&body, model, cfg.small_model.as_deref()) {
-        let named = calls::named_model(&body).unwrap_or_default();
-        let named = excerpt(named.as_bytes());
-        console_error!(
-            "{session}: refused a call for the model {named:?}, which is not configured"
-        );
-        return refused(403, "permission_error", "This model is not available here.");
-    }
-    let query = url
-        .query()
-        .map(|query| format!("?{query}"))
-        .unwrap_or_default();
-    if cfg.model_api != calls::ModelApi::Messages {
-        match billing::model::completion_body(&body, cfg.model_api) {
-            Ok(normalized) => body = normalized,
-            Err(reason) => return refused(400, "invalid_request_error", reason),
-        }
-    }
-
-    // Resolve once: a key rotation between pre-count and generation applies to the next call.
+    // The endpoint, credential and protocol for a model request come from one snapshot.
     let saved = if cfg.billing_enabled {
         match billing::provider(env).await {
             Ok(provider) => provider,
@@ -317,27 +287,98 @@ async fn forward(
             }
         }
     } else {
-        None
+        Default::default()
     };
-    let Some(provider) = saved.as_ref().or(cfg.model_provider.as_ref()) else {
+    let profile = saved.profile.as_ref().unwrap_or(&cfg.model_profile);
+    let connection = saved.connection.as_ref().or(cfg.model_provider.as_ref());
+    if method == Method::Get && path == "/config" {
+        let Some(model) = profile.primary().filter(|_| connection.is_some()) else {
+            return refused(
+                503,
+                "api_error",
+                "The model provider is not configured. Contact the operator.",
+            );
+        };
+        // Explicitly select the wire-format options the runner can read.
+        let mut selection = json!({"api_format": profile.api_format.name(), "model": model});
+        if profile.api_format == calls::ModelApi::ChatCompletions {
+            let compat = match profile.provider.as_str() {
+                "openai" => Some(json!({"maxTokensField":"max_completion_tokens"})),
+                "deepseek" => Some(
+                    json!({"thinkingFormat":"deepseek","requiresReasoningContentOnAssistantMessages":true}),
+                ),
+                "xai" => Some(json!({"supportsReasoningEffort":false})),
+                _ => None,
+            };
+            if let Some(compat) = compat {
+                selection["chat_compat"] = compat;
+            }
+        }
+        let mut response = Response::from_json(&selection)?;
+        response.headers_mut().set("cache-control", "no-store")?;
+        return Ok(response);
+    }
+    // Log rejected protocols and model IDs so an operator can diagnose configuration changes.
+    if !profile.api_format.admits(method.as_ref(), path) {
+        console_error!("{session}: refused {method} {path}, which is not a model call");
+        return refused(404, "not_found_error", "There is nothing at this address.");
+    }
+    let mut body = request.bytes().await?;
+    if !calls::names_a_configured_model(
+        &body,
+        profile.primary(),
+        profile.small_model.as_deref().filter(|id| !id.is_empty()),
+    ) {
+        let named = calls::named_model(&body).unwrap_or_default();
+        let named = excerpt(named.as_bytes());
+        console_error!(
+            "{session}: refused a call for the model {named:?}, which is not configured"
+        );
+        return refused(403, "permission_error", "This model is not available here.");
+    }
+    let query = url
+        .query()
+        .map(|query| format!("?{query}"))
+        .unwrap_or_default();
+    if profile.api_format != calls::ModelApi::Messages {
+        match billing::model::completion_body(&body, profile.api_format) {
+            Ok(normalized) => body = normalized,
+            Err(reason) => return refused(400, "invalid_request_error", reason),
+        }
+    }
+
+    let Some(provider) = connection else {
         return refused(
             503,
             "api_error",
             "The model provider is not configured. Contact the operator.",
         );
     };
-    let base = provider
-        .base_url
-        .strip_suffix("/v1")
-        .unwrap_or(&provider.base_url);
-    let target = format!("{base}{path}{query}");
+    // A dashboard profile takes an API base path verbatim. The three versioned
+    // first-party presets also accept their bare origins. Older configurations
+    // have always appended /v1 to the base path.
+    let raw = &provider.base_url;
+    let add_version = match &saved.profile {
+        None => !raw.ends_with("/v1"),
+        Some(profile) => {
+            matches!(profile.provider.as_str(), "openai" | "anthropic" | "xai")
+                && worker::Url::parse(raw).is_ok_and(|url| url.path() == "/")
+        }
+    };
+    let base = if add_version {
+        format!("{raw}/v1")
+    } else {
+        raw.clone()
+    };
+    let endpoint = path.strip_prefix("/v1").expect("admitted model endpoint");
+    let target = format!("{base}{endpoint}{query}");
     let headers = forwarded_headers(&request)?;
-    match cfg.llm_auth {
+    match profile.auth_style {
         LlmAuth::Bearer => headers.set("authorization", &format!("Bearer {}", provider.api_key))?,
         LlmAuth::ApiKey => headers.set("x-api-key", &provider.api_key)?,
     }
     let reservation = if let Some(user) = payer {
-        let count_target = format!("{base}/v1/messages/count_tokens{query}");
+        let count_target = format!("{base}/messages/count_tokens{query}");
         match billing::model::prepare(env, user, path, &count_target, &headers, &mut body).await? {
             billing::model::Admission::Ready(reservation) => reservation,
             billing::model::Admission::Refused(response) => return Ok(response),
