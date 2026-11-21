@@ -287,7 +287,7 @@ function displayAccount(data) {
   const invoices = data.invoices.map(invoice => {
     if (settled(invoice)) saveTransfer(transferKey(data.id, invoice.id), null);
     const status = badge(invoiceStatus(invoice.status), settled(invoice) ? "good" : undefined);
-    const details = button("View invoice", () => showInvoice(invoice));
+    const details = button(invoice.note && !settled(invoice) ? "Check transfer" : "View invoice", () => showInvoice(invoice));
     const price = invoice.usd == null ? `${invoice.amount} ${invoice.chain}` : usd(invoice.usd);
     const currency = invoice.chain === "XTR" ? "Telegram Stars (XTR)" : invoice.chain;
     return [when(invoice.created_at), price, currency, invoice.product === "tokens" ? number(invoice.tokens) + " tokens" : "Earlier plan", status, details];
