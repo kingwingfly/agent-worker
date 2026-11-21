@@ -93,6 +93,15 @@ cargo test --workspace          # the runner's tests use a scripted stand-in for
 
 Run `npm ci --prefix containers/agent/pi` with Node 24 or newer. `node --test containers/agent/pi/agent.test.mjs` exercises the installed SDK with local provider fixtures, tools and restored chats.
 
+To exercise the packaged runner, build the gateway and agent image from the repository root. The test sends three Telegram webhook updates through local workerd and Podman. It verifies the Pi process, model replies and conversation recovery after the gateway address changes. The Telegram and model endpoints are local fixtures.
+
+```sh
+npm ci
+sh crates/gateway/build-release.sh
+podman build -t localhost/agent-worker-test -f containers/agent/Dockerfile .
+AGENT_TEST_IMAGE=localhost/agent-worker-test node --test billing/test/container.mjs
+```
+
 For an interactive runner test, export `PI_BASE_URL`, `PI_API_KEY`, `AGENT_MODEL` and `AGENT_MODEL_API` for your provider. Start the runner from the repository root.
 
 ```sh
@@ -137,7 +146,7 @@ MCP_FRONT_LISTEN=127.0.0.1:8090 MCP_FRONT_FILES_DIR=/tmp/agent/files \
 
 ## Deploy
 
-Needs a Workers Paid plan, Docker or podman for building the images, and `cargo install worker-build`.
+Needs a Workers Paid plan, the Rust toolchain and Docker or Podman for building images. The gateway build script selects the compatible version of `worker-build`.
 
 With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in front of the `wrangler deploy` command below. The wrapper adapts what podman does differently from Docker: two `build` arguments, and the image digest reported after a push, which wrangler uses to tell Cloudflare what to run. Rootless podman needs subordinate id ranges for your user (`grep "^$USER:" /etc/subuid /etc/subgid`), or installing packages inside the image build fails.
 

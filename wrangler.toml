@@ -8,7 +8,7 @@ workers_dev = true
 preview_urls = false
 
 [build]
-command = "cd crates/gateway && worker-build --release"
+command = "sh crates/gateway/build-release.sh"
 
 [observability]
 enabled = true
