@@ -12,6 +12,73 @@ use crate::{
 
 const UNAVAILABLE: &str = "Account services are temporarily unavailable. Please try again shortly.";
 
+/// Older webhook registrations can have an explicit update list that omits Stars pre-checkout.
+async fn ensure_payment_updates(
+    bot: &Bot,
+    cfg: &Config,
+    received_url: &str,
+) -> Result<Option<&'static str>> {
+    let info = match bot.call("getWebhookInfo", json!({})).await {
+        Ok(info) => info,
+        Err(cause) => {
+            // An unavailable management API does not invalidate an invoice. Telegram
+            // still requires our successful pre-check before collecting any Stars.
+            worker::console_error!("could not inspect Telegram Stars delivery settings: {cause}");
+            return Ok(None);
+        }
+    };
+    let Some(url) = info["url"].as_str().filter(|s| !s.is_empty()) else {
+        return Ok(Some(
+            "Telegram Stars needs a registered bot webhook. Contact /paysupport.",
+        ));
+    };
+    let Some(allowed) = info["allowed_updates"].as_array() else {
+        return Ok(None);
+    };
+    // Telegram's default (also represented by an empty list) includes both payment updates.
+    if allowed.is_empty() {
+        return Ok(None);
+    }
+    let mut updates = allowed.clone();
+    for kind in ["message", "pre_checkout_query"] {
+        if !updates.iter().any(|value| value == kind) {
+            updates.push(json!(kind));
+        }
+    }
+    if updates.len() == allowed.len() {
+        return Ok(None);
+    }
+    // A custom domain may receive Telegram while containers reach the Worker by its
+    // workers.dev name. Only re-register an endpoint authenticated by this request or
+    // explicitly configured by the deployer. Never deliver the secret to another URL.
+    let registered = worker::Url::parse(url).ok();
+    let canonical = format!("{}/tg/webhook", cfg.public_origin);
+    let known = [
+        Some(received_url),
+        Some(canonical.as_str()),
+        cfg.registered_webhook.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|address| registered.is_some() && worker::Url::parse(address).ok() == registered);
+    if !known || info["has_custom_certificate"] == true {
+        return Ok(Some(
+            "The bot's webhook is missing payment updates. Ask /paysupport to enable pre_checkout_query on its existing webhook.",
+        ));
+    }
+    let mut registration = json!({
+        "url": url, "secret_token": cfg.webhook_secret, "allowed_updates": updates,
+        "drop_pending_updates": false,
+    });
+    if let Some(limit) = info["max_connections"].as_u64() {
+        registration["max_connections"] = limit.into();
+    }
+    if bot.call("setWebhook", registration).await? != true {
+        return Err(error("Telegram did not confirm the payment webhook"));
+    }
+    Ok(None)
+}
+
 /// Money-bearing webhook updates must be retried by Telegram if the ledger is unavailable.
 /// A completed purchase still belongs to its payer if the allow-list changed since checkout.
 pub async fn payment_update(env: &Env, cfg: &Config, body: &str) -> Result<bool> {
@@ -65,7 +132,13 @@ pub async fn payment_update(env: &Env, cfg: &Config, body: &str) -> Result<bool>
 
 /// Only private messages can issue browser sign-in codes or invoices. A guest's
 /// refusal uses its one reply. Controls require approval without consuming chat quota.
-pub async fn intercept(env: &Env, cfg: &Config, update: &Update, origin: &Origin) -> Result<bool> {
+pub async fn intercept(
+    env: &Env,
+    cfg: &Config,
+    update: &Update,
+    origin: &Origin,
+    webhook_url: &str,
+) -> Result<bool> {
     let Some(message) = update.message.as_ref().or(update.guest_message.as_ref()) else {
         let mut response =
             post(env, "welcome", json!({"user": origin.user_id.to_string()})).await?;
@@ -105,6 +178,7 @@ pub async fn intercept(env: &Env, cfg: &Config, update: &Update, origin: &Origin
     };
     let bot = Bot::new(cfg);
     let private = !guest && message.chat.is_private() && message.chat.id == origin.user_id;
+    let mut login_code = None;
     let notice = if !matches!(action, "access" | "welcome") && !private {
         "Send this command in a private chat with me.".to_owned()
     } else {
@@ -130,7 +204,30 @@ pub async fn intercept(env: &Env, cfg: &Config, update: &Update, origin: &Origin
                     return Ok(false);
                 }
                 let value: Value = response.json().await?;
-                if action == "topup" {
+                if action != "topup" {
+                    if action == "account" && private {
+                        login_code = value["login_code"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                    }
+                    value["text"].as_str().unwrap_or(UNAVAILABLE).to_owned()
+                } else {
+                    let issue = match ensure_payment_updates(&bot, cfg, webhook_url).await {
+                        Ok(issue) => issue,
+                        Err(cause) => {
+                            worker::console_error!(
+                                "Telegram payment webhook setup failed: {cause}"
+                            );
+                            Some(
+                                "Telegram could not confirm the bot's payment webhook. Try /topup again or contact /paysupport.",
+                            )
+                        }
+                    };
+                    if let Some(notice) = issue {
+                        bot.send_message(message.chat.id, notice, None).await?;
+                        return Ok(true);
+                    }
                     let amount: u64 = value["amount"]
                         .as_str()
                         .and_then(|s| s.parse().ok())
@@ -140,14 +237,16 @@ pub async fn intercept(env: &Env, cfg: &Config, update: &Update, origin: &Origin
                         value["tokens"],
                         value["usd"].as_str().unwrap_or_default()
                     );
-                    bot.call("sendInvoice", json!({
+                    if let Err(cause) = bot.call("sendInvoice", json!({
                         "chat_id": message.chat.id, "title": "Agent tokens", "description": description,
                         "payload": value["id"], "start_parameter": value["id"], "currency": "XTR",
                         "provider_token": "", "prices": [{"label": "Tokens", "amount": amount}]
-                    })).await?;
+                    })).await {
+                        worker::console_error!("Telegram Stars invoice delivery failed: {cause}");
+                        bot.send_message(message.chat.id, "Telegram could not deliver the Stars invoice. Try /topup again or contact /paysupport.", None).await?;
+                    }
                     return Ok(true);
                 }
-                value["text"].as_str().unwrap_or(UNAVAILABLE).to_owned()
             }
             Ok(mut response) => {
                 if response.status_code() == 403 && !private && !guest {
@@ -162,11 +261,17 @@ pub async fn intercept(env: &Env, cfg: &Config, update: &Update, origin: &Origin
             }
         }
     };
-    let html = render::escape(&notice);
+    let mut html = render::escape(&notice);
+    let keyboard = login_code.map(|code| {
+        let escaped = render::escape(&code);
+        html = html.replace(&escaped, &format!("<code>{escaped}</code>"));
+        json!({"inline_keyboard": [[{"text": "Copy login code", "copy_text": {"text": code}}]]})
+    });
     if let Some(query) = &message.guest_query_id {
         bot.answer_guest(query, &html, None).await?;
     } else {
-        bot.send_message(message.chat.id, &html, None).await?;
+        bot.send_message(message.chat.id, &html, keyboard.as_ref())
+            .await?;
     }
     Ok(true)
 }

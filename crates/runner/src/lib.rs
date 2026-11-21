@@ -1,11 +1,10 @@
 //! In-container supervisor for one agent session.
 //!
-//! It launches the unmodified `claude` CLI, relays its stream-json output to the session's
-//! Durable Object over a WebSocket, turns Claude's permission prompts into requests the
-//! user answers remotely, and packs up the state that has to survive the container.
+//! The Pi runtime emits the session events consumed by the Durable Object. The runner
+//! delivers approvals, tracks artifacts and checkpoints the workspace and transcripts.
 
+pub mod agent;
 pub mod approver;
-pub mod claude;
 pub mod config;
 pub mod http;
 pub mod session;
@@ -51,7 +50,7 @@ pub async fn start(cfg: Config) -> anyhow::Result<Runner> {
     let addr = listener.local_addr()?;
     let approver_addr = approver_listener.local_addr()?;
 
-    let mcp_config = claude::mcp_config(&cfg, &format!("http://{approver_addr}/mcp")).to_string();
+    let mcp_config = agent::mcp_config(&cfg, &format!("http://{approver_addr}/mcp")).to_string();
 
     let cfg = Arc::new(cfg);
     let session = session::spawn(cfg.clone(), mcp_config);

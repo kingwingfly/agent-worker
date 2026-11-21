@@ -18,6 +18,9 @@ function token(session) {
 
 test('compiled gateway enforces cross-chat quota, pays out Stars receipts and preserves unbilled deployments',async t=>{
   const sent=[], models=[], tools=[]
+  const registration = {url:'https://agent.test/tg/webhook',has_custom_certificate:false,max_connections:23,
+    allowed_updates:['message','callback_query','guest_message','stopped_message_generation','poll']}
+  let unavailableInfo = false
   const gateway = enabled => ({
     name:enabled?'paid':'free', compatibilityDate:'2026-10-01', modulesRoot:build,
     modules:[{type:'ESModule',path:build+'index.js'},{type:'CompiledWasm',path:build+'index_bg.wasm'}],
@@ -27,7 +30,12 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
       MODEL:'large',SMALL_MODEL:'small',LLM_API_KEY:'test-model-key',TELEGRAM_API_BASE:'https://tg.test',TELEGRAM_BOT_TOKEN:'test-bot',
       TELEGRAM_WEBHOOK_SECRET:'test-webhook',SESSION_TOKEN_SECRET:secret,DEV_RUNNER_URL:'https://runner.test',DEV_MCP_URL:'https://mcp.test'}
   })
-  const mf=new Miniflare(convertV4MiniflareOptions({workers:[gateway(true),gateway(false),{
+  const chatGateway = gateway(true)
+  chatGateway.name = 'chat'
+  chatGateway.bindings.LLM_API_FORMAT = 'openai-completions'
+  chatGateway.bindings.LLM_BASE_URL = 'https://model.test/v1'
+  const responsesGateway = {...chatGateway, name:'responses',bindings:{...chatGateway.bindings,LLM_API_FORMAT:'openai-responses'}}
+  const mf=new Miniflare(convertV4MiniflareOptions({workers:[gateway(true),gateway(false),chatGateway,responsesGateway,{
     name:'merchant', ...billingModules, compatibilityDate:'2026-10-01',
     routes:['bill.test/*'], access:{ aud:'local-billing-admin' },
     durableObjects:{LEDGER:{className:'BillingLedger',useSQLite:true}},r2Buckets:{STATE:'gateway-state'}
@@ -61,11 +69,36 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
       if(url.hostname==='tg.test'&&url.pathname.endsWith('/sendDocument')) return Response.json({ok:true,result:{message_id:50}})
       const body=await req.json()
       if(url.hostname==='tg.test'){
-        sent.push({method:url.pathname.split('/').at(-1),body})
+        const method=url.pathname.split('/').at(-1)
+        sent.push({method,body})
+        if (method === 'getWebhookInfo' && unavailableInfo) return Response.json({ok:false,description:'Management API temporarily unavailable'})
+        if (method === 'getWebhookInfo') return Response.json({ok:true,result:registration})
+        if (method === 'setWebhook') {
+          assert.equal(body.url,registration.url)
+          assert.equal(body.secret_token,'test-webhook')
+          assert.equal(body.drop_pending_updates,false)
+          assert.equal(body.max_connections,23)
+          assert.deepEqual(body.allowed_updates,[...registration.allowed_updates,'pre_checkout_query'])
+          registration.allowed_updates=body.allowed_updates
+          return Response.json({ok:true,result:true})
+        }
         return Response.json({ok:true,result:{message_id:sent.length}})
       }
       assert.equal(url.hostname,'model.test')
       models.push({path:url.pathname,query:url.search,body})
+      if (url.pathname === '/v1/responses') {
+        assert.equal(req.headers.get('authorization'), 'Bearer test-model-key')
+        assert.equal(body.store, false)
+        const usage={input_tokens:12,output_tokens:3,input_tokens_details:{cached_tokens:4}}
+        return new Response('event: response.completed\ndata: '+JSON.stringify({type:'response.completed',response:{usage}})+'\n\n',
+          {headers:{'content-type':'text/event-stream'}})
+      }
+      if (url.pathname === '/v1/chat/completions') {
+        assert.equal(req.headers.get('authorization'), 'Bearer test-model-key')
+        assert.equal(body.stream_options.include_usage, true)
+        const usage={prompt_tokens:12,completion_tokens:3,prompt_tokens_details:{cached_tokens:4}}
+        return new Response('data: '+JSON.stringify({choices:[],usage})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}})
+      }
       if(url.pathname.endsWith('/count_tokens')) return Response.json({input_tokens:4})
       if(body.stream) return new Response('event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n',
         {headers:{'content-type':'text/event-stream'}})
@@ -106,6 +139,9 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   assert.equal((await ask(paid)).status,403)
   assert.equal((await webhook(paid,message('/account'))).status,200)
   assert.match(sent.at(-1).body.text,/Available tokens: 16/)
+  const code = sent.at(-1).body.reply_markup.inline_keyboard[0][0].copy_text.text
+  assert.match(code,/^[0-9a-f-]{36}$/)
+  assert.ok(sent.at(-1).body.text.includes('<code>'+code+'</code>'))
   await webhook(paid,message('/account',group))
   assert.match(sent.at(-1).body.text,/private chat/)
   await webhook(paid,message('hello',group))
@@ -136,7 +172,15 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   assert.equal(refused.status,402)
   await webhook(paid,message('hello in private'))
   assert.match(sent.at(-1).body.text,/\/topup/)
+  registration.has_custom_certificate=true
   await webhook(paid,message('/topup 3.25'))
+  assert.equal(sent.at(-1).method,'sendMessage')
+  assert.match(sent.at(-1).body.text,/paysupport/)
+  assert.equal(sent.some(call=>call.method==='setWebhook'),false)
+  // Container origin and the authenticated registration may use different domains.
+  delete registration.has_custom_certificate
+  registration.url = 'https://telegram-alias.test/tg/webhook'
+  await paid.fetch(registration.url, post(message('/topup 3.25'),{'x-telegram-bot-api-secret-token':'test-webhook'}))
   const invoice=sent.at(-1)
   assert.equal(invoice.method,'sendInvoice')
   assert.equal(invoice.body.prices[0].amount,Math.ceil(3.25*config.stars_per_usd))
@@ -206,11 +250,44 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   await mf.dispatchFetch('https://bill.test/admin/api/settings',post({billing_mode:'paid',allow_stars_only:true,include_free_allowance:false}))
   await webhook(paid,privateUpdate('hello'))
   assert.match(sent.at(-1).body.text,/topup/)
+  unavailableInfo = true
   await webhook(paid,privateUpdate('/topup 1'))
+  unavailableInfo = false
   assert.equal(sent.at(-1).method,'sendInvoice')
   const newInvoice=sent.at(-1).body
   await webhook(paid,{pre_checkout_query:{id:'open-precheck',from:{id:newcomer},invoice_payload:newInvoice.payload,currency:'XTR',total_amount:newInvoice.prices[0].amount}})
   assert.equal(sent.at(-1).body.ok,true)
+
+  // A metered Chat Completions provider needs no Anthropic count endpoint. Its
+  // streamed final usage includes cached input in prompt_tokens.
+  await mf.dispatchFetch('https://bill.test/admin/api/settings',post({include_free_allowance:true,free_weekly_tokens:3000}))
+  const chat=await mf.getWorker('chat')
+  await webhook(chat,privateUpdate('hello again'))
+  const balance=async()=>(await (await mf.dispatchFetch('https://bill.test/admin/api/users/'+newcomer)).json()).available_tokens
+  const beforeChat=await balance()
+  const request={model:'large',stream:true,max_completion_tokens:10000,messages:[{role:'user',content:'hello'}]}
+  const headers={authorization:'Bearer '+token('tg:'+newcomer)}
+  const generate=body=>chat.fetch('https://agent.test/llm/v1/chat/completions',post(body,headers))
+  assert.equal((await generate({...request,model:'unlisted'})).status,403)
+  assert.equal((await generate({...request,n:2})).status,400)
+  const beforeCalls=models.length
+  const completion=await generate(request)
+  assert.equal(completion.status,200,await completion.text())
+  assert.equal(models.length,beforeCalls+1)
+  assert.ok(models.at(-1).body.max_completion_tokens < 10000)
+  for(let i=0;i<50 && await balance()!==beforeChat-18;i++) await new Promise(resolve=>setTimeout(resolve,20))
+  assert.equal(await balance(),beforeChat-18)
+
+  const responses=await mf.getWorker('responses')
+  await webhook(responses,privateUpdate('use responses'))
+  const respond=body=>responses.fetch('https://agent.test/llm/v1/responses',post(body,headers))
+  const input={model:'large',input:[{role:'user',content:[{type:'input_text',text:'hello'}]}],stream:true,max_output_tokens:10000}
+  assert.equal((await respond({...input,previous_response_id:'external'})).status,400)
+  const response=await respond(input)
+  assert.equal(response.status,200,await response.text())
+  assert.ok(models.at(-1).body.max_output_tokens<10000)
+  for(let i=0;i<50 && await balance()!==beforeChat-36;i++) await new Promise(resolve=>setTimeout(resolve,20))
+  assert.equal(await balance(),beforeChat-36)
 
   // With no billing binding, the original proxy never issues a pre-count or reduces max_tokens.
   const before=models.length

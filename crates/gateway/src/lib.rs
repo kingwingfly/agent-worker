@@ -77,6 +77,7 @@ async fn telegram(mut request: Request, env: &Env, cfg: &Config) -> Result<Respo
     if !constant_time_eq(&presented, &cfg.webhook_secret) {
         return Response::error("forbidden", 403);
     }
+    let webhook_url = request.url()?;
     let body = request.text().await?;
     if cfg.billing_enabled {
         match billing::payment_update(env, cfg, &body).await {
@@ -89,14 +90,14 @@ async fn telegram(mut request: Request, env: &Env, cfg: &Config) -> Result<Respo
         }
     }
     // Ordinary updates are acknowledged even when the session cannot handle them.
-    if let Err(error) = take_update(&body, env, cfg).await {
+    if let Err(error) = take_update(&body, env, cfg, webhook_url.as_str()).await {
         console_error!("an update could not be handled: {error}");
     }
     Response::empty()
 }
 
 /// Hands an update to the session it is for, if it is for one and its user is let in.
-async fn take_update(body: &str, env: &Env, cfg: &Config) -> Result<()> {
+async fn take_update(body: &str, env: &Env, cfg: &Config, webhook_url: &str) -> Result<()> {
     let Ok(update) = serde_json::from_str::<Update>(body) else {
         return Ok(());
     };
@@ -112,7 +113,7 @@ async fn take_update(body: &str, env: &Env, cfg: &Config) -> Result<()> {
         return Ok(());
     }
 
-    if cfg.billing_enabled && billing::intercept(env, cfg, &update, &origin).await? {
+    if cfg.billing_enabled && billing::intercept(env, cfg, &update, &origin, webhook_url).await? {
         return Ok(());
     }
     let name = origin.session;

@@ -2,7 +2,7 @@
 
 use worker::{Env, Result};
 
-use crate::platform::error;
+use crate::{calls::ModelApi, platform::error};
 
 /// How the LLM gateway wants its credential presented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,10 +50,12 @@ pub struct Config {
     pub telegram_api: String,
     pub bot_token: String,
     pub webhook_secret: String,
+    pub registered_webhook: Option<String>,
     /// Key for signing session tokens.
     pub token_secret: String,
     /// Base URL of an Anthropic Messages compatible gateway, without `/v1`.
     pub llm_base_url: String,
+    pub model_api: ModelApi,
     pub llm_api_key: String,
     pub llm_auth: LlmAuth,
     pub model: Option<String>,
@@ -151,10 +153,21 @@ impl Config {
                 .to_owned(),
             bot_token: secret(env, "TELEGRAM_BOT_TOKEN")?,
             webhook_secret: secret(env, "TELEGRAM_WEBHOOK_SECRET")?,
+            registered_webhook: var(env, "TELEGRAM_WEBHOOK_URL"),
             token_secret: token_secret(env)?,
             llm_base_url: required(env, "LLM_BASE_URL")?
                 .trim_end_matches('/')
                 .to_owned(),
+            model_api: match var(env, "LLM_API_FORMAT").as_deref() {
+                None | Some("anthropic-messages") => ModelApi::Messages,
+                Some("openai-completions") => ModelApi::ChatCompletions,
+                Some("openai-responses") => ModelApi::Responses,
+                _ => {
+                    return Err(error(
+                        "LLM_API_FORMAT must be anthropic-messages, openai-completions or openai-responses",
+                    ));
+                }
+            },
             llm_api_key: secret(env, "LLM_API_KEY")?,
             llm_auth: match var(env, "LLM_AUTH_STYLE").as_deref() {
                 None | Some("bearer") => LlmAuth::Bearer,

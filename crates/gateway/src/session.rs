@@ -1375,6 +1375,7 @@ impl Inner {
         let mut vars = vec![
             (runner_env::WORKER_ORIGIN, cfg.public_origin.as_str()),
             (runner_env::SESSION_TOKEN, token.as_str()),
+            (runner_env::MODEL_API, cfg.model_api.name()),
             (runner_env::CLAUDE_SESSION_ID, claude_session_id.as_str()),
         ];
         if let Some(model) = &cfg.model {

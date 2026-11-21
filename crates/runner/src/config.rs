@@ -13,15 +13,15 @@ use anyhow::Context;
 pub struct Config {
     /// Control surface for the Durable Object.
     pub listen: SocketAddr,
-    /// Loopback-only MCP endpoint Claude calls for permission prompts.
+    /// Loopback-only MCP endpoint Pi calls for permission prompts.
     pub approver_listen: SocketAddr,
-    pub claude_bin: PathBuf,
-    /// Claude's working directory. Persisted between container starts.
+    pub agent_bin: PathBuf,
+    /// The agent's working directory. Persisted between container starts.
     pub work_dir: PathBuf,
     /// Deliverables written here are reported as artifacts.
     pub out_dir: PathBuf,
-    /// Claude's config directory; transcripts live in `projects/` beneath it.
-    pub claude_config_dir: PathBuf,
+    /// Persistent agent state directory; transcripts live in `projects/` beneath it.
+    pub state_dir: PathBuf,
     /// Scratch space for state archives on their way in and out.
     pub runtime_dir: PathBuf,
     /// `--settings` file holding the permission allow-list, if present.
@@ -29,24 +29,18 @@ pub struct Config {
     /// `--append-system-prompt-file`, if present.
     pub system_prompt: Option<PathBuf>,
     pub max_turns: u32,
-    /// Built-in tools Claude may use, as a `--tools` list. MCP tools are not affected.
+    /// Built-in tools Pi may use, as a `--tools` list. MCP tools are not affected.
     pub tools: String,
     pub session_id: String,
-    /// Absent in local runs, where Claude uses whatever credentials it already has.
+    /// Local standalone runs can supply PI_BASE_URL and PI_API_KEY.
     pub upstream: Option<Upstream>,
     pub model: Option<String>,
-    pub small_model: Option<String>,
     /// Largest state archive `/state` will hand out.
     pub state_max_bytes: u64,
 }
 
-/// What a hosted chat agent needs: a shell, files, skills, clarifying questions and the
-/// web. Left out on purpose are subagents and anything that schedules work.
-///
-/// The two web tools are not alike. `WebFetch` runs here: Claude Code downloads the page
-/// and has the small model read it. `WebSearch` is run by whoever answers the model
-/// calls, as a tool of theirs that Claude Code names in a call of its own.
-pub const DEFAULT_TOOLS: &str = "Bash,Read,Edit,Write,Skill,AskUserQuestion,WebSearch,WebFetch";
+/// Tool names used by the approval policy and the Telegram UI.
+pub const DEFAULT_TOOLS: &str = "Bash,Read,Edit,Write,Skill,AskUserQuestion,WebFetch,WebSearch";
 
 /// The Worker, which fronts both the LLM gateway and the shared MCP server.
 #[derive(Debug, Clone)]
@@ -94,10 +88,13 @@ impl Config {
                 .map(|addr| addr.parse().context("RUNNER_APPROVER_LISTEN"))
                 .transpose()?
                 .unwrap_or_else(|| ([127, 0, 0, 1], 8081).into()),
-            claude_bin: path_var("RUNNER_CLAUDE_BIN", "claude"),
+            agent_bin: path_var("RUNNER_AGENT_BIN", "agent-pi"),
             out_dir: path_var("RUNNER_OUT_DIR", work_dir.join("out")),
             work_dir,
-            claude_config_dir: path_var("CLAUDE_CONFIG_DIR", home.join(".claude")),
+            state_dir: path_var(
+                "AGENT_STATE_DIR",
+                path_var("CLAUDE_CONFIG_DIR", home.join(".agent-worker")),
+            ),
             // Under the home directory rather than /run or /tmp: those are often memory
             // backed or remounted empty when a container starts, and archives are large.
             runtime_dir: path_var("RUNNER_RUNTIME_DIR", home.join(".cache/agent-runner")),
@@ -112,7 +109,6 @@ impl Config {
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             upstream,
             model: var(proto_env::MODEL),
-            small_model: var(proto_env::SMALL_MODEL),
             state_max_bytes: var("RUNNER_STATE_MAX_BYTES")
                 .map(|bytes| bytes.parse().context("RUNNER_STATE_MAX_BYTES"))
                 .transpose()?
@@ -120,12 +116,12 @@ impl Config {
         })
     }
 
-    /// Directory holding Claude's session transcripts.
+    /// Directory holding Pi and legacy transcripts.
     pub fn projects_dir(&self) -> PathBuf {
-        self.claude_config_dir.join("projects")
+        self.state_dir.join("projects")
     }
 
-    /// Whether a transcript for this session is already on disk, i.e. whether Claude
+    /// Whether a transcript for this session is already on disk, i.e. whether the agent
     /// should resume rather than start fresh.
     pub fn has_transcript(&self) -> bool {
         let file = format!("{}.jsonl", self.session_id);
@@ -141,7 +137,7 @@ impl Config {
             &self.work_dir,
             &self.out_dir,
             &self.runtime_dir,
-            &self.claude_config_dir,
+            &self.state_dir,
         ]
     }
 }

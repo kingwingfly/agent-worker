@@ -101,8 +101,9 @@ async fn admit(env: &Env, claims: &Claims, spends: bool) -> Result<Response> {
 /// Copies the request headers minus credentials and everything describing the hop from
 /// the container to this Worker.
 fn forwarded_headers(request: &Request) -> Result<Headers> {
-    const DROPPED: [&str; 9] = [
+    const DROPPED: [&str; 10] = [
         "authorization",
+        "cookie",
         "x-api-key",
         "host",
         "content-length",
@@ -260,12 +261,16 @@ async fn forward(
     let method = request.method();
     // Both refusals are logged: a version of Claude Code that came to need another
     // address or model would otherwise fail without a trace of why.
-    if !calls::is_model_call(method.as_ref(), path) {
+    if !cfg.model_api.admits(method.as_ref(), path) {
         console_error!("{session}: refused {method} {path}, which is not a model call");
         return refused(404, "not_found_error", "There is nothing at this address.");
     }
     let mut body = request.bytes().await?;
-    if !calls::names_a_configured_model(&body, cfg.model.as_deref(), cfg.small_model.as_deref()) {
+    let model = cfg
+        .model
+        .as_deref()
+        .or_else(|| (cfg.model_api == calls::ModelApi::Messages).then_some("claude-sonnet-4-5"));
+    if !calls::names_a_configured_model(&body, model, cfg.small_model.as_deref()) {
         let named = calls::named_model(&body).unwrap_or_default();
         let named = excerpt(named.as_bytes());
         console_error!(
@@ -277,7 +282,17 @@ async fn forward(
         .query()
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let target = format!("{}{path}{query}", cfg.llm_base_url);
+    let base = cfg
+        .llm_base_url
+        .strip_suffix("/v1")
+        .unwrap_or(&cfg.llm_base_url);
+    let target = format!("{base}{path}{query}");
+    if cfg.model_api != calls::ModelApi::Messages {
+        match billing::model::completion_body(&body, cfg.model_api) {
+            Ok(normalized) => body = normalized,
+            Err(reason) => return refused(400, "invalid_request_error", reason),
+        }
+    }
 
     let headers = forwarded_headers(&request)?;
     match cfg.llm_auth {
@@ -285,7 +300,7 @@ async fn forward(
         LlmAuth::ApiKey => headers.set("x-api-key", &cfg.llm_api_key)?,
     }
     let reservation = if let Some(user) = payer {
-        let count_target = format!("{}/v1/messages/count_tokens{query}", cfg.llm_base_url);
+        let count_target = format!("{base}/v1/messages/count_tokens{query}");
         match billing::model::prepare(env, user, path, &count_target, &headers, &mut body).await? {
             billing::model::Admission::Ready(reservation) => reservation,
             billing::model::Admission::Refused(response) => return Ok(response),

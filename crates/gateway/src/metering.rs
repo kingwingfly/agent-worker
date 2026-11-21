@@ -12,6 +12,17 @@ const MAX_LINE: usize = 1 << 20;
 /// Takes the figures from a `usage` object. Each is a running total for the message, so
 /// a later report replaces an earlier one.
 fn merge(total: &mut Usage, reported: &Value) {
+    if let Some(input) = reported["prompt_tokens"].as_u64() {
+        let cached = reported["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(input);
+        total.input_tokens = input - cached;
+        total.cache_read_input_tokens = cached;
+    }
+    if let Some(output) = reported["completion_tokens"].as_u64() {
+        total.output_tokens = output;
+    }
     let fields = [
         ("input_tokens", &mut total.input_tokens),
         ("output_tokens", &mut total.output_tokens),
@@ -28,6 +39,10 @@ fn merge(total: &mut Usage, reported: &Value) {
         if let Some(count) = reported[name].as_u64() {
             *slot = count;
         }
+    }
+    if let Some(cached) = reported["input_tokens_details"]["cached_tokens"].as_u64() {
+        total.cache_read_input_tokens = cached.min(total.input_tokens);
+        total.input_tokens -= total.cache_read_input_tokens;
     }
 }
 
@@ -63,7 +78,7 @@ impl SseUsage {
 
     fn read_line(&mut self) {
         if let Some(name) = self.line.strip_prefix(b"event:") {
-            self.failed |= name.trim_ascii() == b"error";
+            self.failed |= matches!(name.trim_ascii(), b"error" | b"response.failed");
             return;
         }
         let Some(data) = self.line.strip_prefix(b"data:") else {
@@ -81,8 +96,13 @@ impl SseUsage {
         match event["type"].as_str() {
             Some("message_start") => merge(&mut self.usage, &event["message"]["usage"]),
             Some("message_delta") => merge(&mut self.usage, &event["usage"]),
+            Some("response.completed" | "response.incomplete" | "response.failed") => {
+                merge(&mut self.usage, &event["response"]["usage"]);
+                self.failed |= event["type"] == "response.failed";
+            }
             Some("error") => self.failed = true,
-            _ => {}
+            _ if !event["error"].is_null() => self.failed = true,
+            _ => merge(&mut self.usage, &event["usage"]),
         }
     }
 

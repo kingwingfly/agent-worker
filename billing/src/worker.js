@@ -276,7 +276,7 @@ export class BillingLedger extends DurableObject {
         const usage = detail.blocked ? 'Your account is suspended.' : detail.access_mode === 'closed' ? 'Chat access is closed.' : !detail.admitted ? 'Chat access requires an approved account.' : metered
           ? `Available tokens: ${detail.available_tokens}.` + (detail.allowance_tokens ? ` Weekly allowance: ${detail.remaining_weekly_tokens} of ${detail.allowance_tokens} remaining. Next refill: ${new Date(detail.next_refill).toISOString().slice(0,16)} UTC.` : ' Chat uses your wallet tokens.')
           : 'Chat is free with no weekly token limit. New purchases are paused.'
-        return { text: usage + ` Wallet: ${detail.wallet_tokens} tokens.`
+        return { login_code: code, text: usage + ` Wallet: ${detail.wallet_tokens} tokens.`
           + (detail.admission_mode === 'whitelist' && !detail.blocked ? ' ' + applicationMessages[detail.approval_status] : '')
           + `\n\nPrivate account sign-in code (10 minutes):\n${code}`
           + (metered ? '\n\nSend /topup with a USD amount to buy tokens.' + (terms.paid_weekly_tokens ? ` Send /subscribe for ${terms.paid_weekly_tokens} tokens per week at $${terms.monthly_usd}/month.` : '') : '') }

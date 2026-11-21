@@ -34,12 +34,12 @@ required = [
 [vars]
 # Where agent containers reach this Worker.
 PUBLIC_ORIGIN = "https://agent-worker.example.workers.dev"
-# An Anthropic Messages compatible gateway. `/v1/messages` is appended by Claude Code.
+# Pi connects through the Worker using anthropic-messages, openai-completions or openai-responses.
+LLM_API_FORMAT = "anthropic-messages"
 LLM_BASE_URL = "https://llm-gateway.example.com"
 # "bearer" sends `Authorization: Bearer <LLM_API_KEY>`, "x-api-key" sends that header.
 LLM_AUTH_STYLE = "bearer"
-# Model ids as the gateway names them. SMALL_MODEL serves background requests. With both
-# set, the /llm proxy refuses a call for any other model.
+# Provider model IDs. Pi uses MODEL. SMALL_MODEL is an optional secondary ID allowed by the proxy.
 MODEL = "claude-sonnet-5-5"
 SMALL_MODEL = "claude-haiku-5-5"
 # Comma separated Telegram user ids, or "*" for anyone. Empty admits nobody.

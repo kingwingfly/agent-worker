@@ -10,17 +10,34 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Whether a request to `/llm` is one Claude Code makes for a turn: a message to the
-/// model, or a count of the tokens one would take. `path` is what follows `/llm`.
-///
-/// The gateway's key opens whatever else the gateway offers, and that key belongs to
-/// the operator and is shared by every chat.
-pub fn is_model_call(method: &str, path: &str) -> bool {
-    method.eq_ignore_ascii_case("POST")
-        && matches!(
-            path.trim_end_matches('/'),
-            "/v1/messages" | "/v1/messages/count_tokens"
-        )
+/// Only the API selected by the deployer can be reached with a session token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelApi {
+    Messages,
+    ChatCompletions,
+    Responses,
+}
+
+impl ModelApi {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Messages => "anthropic-messages",
+            Self::ChatCompletions => "openai-completions",
+            Self::Responses => "openai-responses",
+        }
+    }
+
+    pub fn admits(self, method: &str, path: &str) -> bool {
+        method.eq_ignore_ascii_case("POST")
+            && match self {
+                Self::Messages => matches!(
+                    path.trim_end_matches('/'),
+                    "/v1/messages" | "/v1/messages/count_tokens"
+                ),
+                Self::ChatCompletions => path.trim_end_matches('/') == "/v1/chat/completions",
+                Self::Responses => path.trim_end_matches('/') == "/v1/responses",
+            }
+    }
 }
 
 #[derive(Deserialize)]
@@ -28,9 +45,7 @@ struct Named {
     model: Option<String>,
 }
 
-/// A model's name as Claude Code puts it in a request. A name can be configured with a
-/// suffix in square brackets that tells Claude Code about the model's window; it is not
-/// part of what is sent.
+/// Strip the context-window hint found in older deployments.
 fn sent_as(configured: &str) -> &str {
     configured.split('[').next().unwrap_or(configured).trim()
 }
@@ -42,20 +57,15 @@ pub fn named_model(body: &[u8]) -> Option<String> {
 
 /// Whether the request in `body` names one of the deployment's two models. A token
 /// budget only limits spending while it is spent on the models it was chosen for.
-///
-/// With either of the two left to Claude Code's default there is no telling what a
-/// legitimate request names, and every model passes.
 pub fn names_a_configured_model(
     body: &[u8],
     model: Option<&str>,
     small_model: Option<&str>,
 ) -> bool {
-    let (Some(model), Some(small_model)) = (model, small_model) else {
-        return true;
-    };
     named_model(body).is_some_and(|named| {
         [model, small_model]
             .into_iter()
+            .flatten()
             .any(|own| sent_as(own) == named)
     })
 }
@@ -128,9 +138,11 @@ mod tests {
 
     #[test]
     fn only_the_calls_claude_code_makes_for_a_turn_are_model_calls() {
-        assert!(is_model_call("POST", "/v1/messages"));
-        assert!(is_model_call("post", "/v1/messages/count_tokens"));
-        assert!(is_model_call("POST", "/v1/messages/"));
+        assert!(ModelApi::ChatCompletions.admits("POST", "/v1/chat/completions"));
+        assert!(!ModelApi::ChatCompletions.admits("POST", "/v1/messages"));
+        assert!(ModelApi::Messages.admits("POST", "/v1/messages"));
+        assert!(ModelApi::Messages.admits("post", "/v1/messages/count_tokens"));
+        assert!(ModelApi::Messages.admits("POST", "/v1/messages/"));
         for (method, path) in [
             ("GET", "/v1/messages"),
             ("DELETE", "/v1/messages"),
@@ -141,7 +153,7 @@ mod tests {
             ("POST", "/"),
             ("POST", ""),
         ] {
-            assert!(!is_model_call(method, path), "{method} {path}");
+            assert!(!ModelApi::Messages.admits(method, path), "{method} {path}");
         }
     }
 
@@ -172,11 +184,11 @@ mod tests {
     }
 
     #[test]
-    fn no_model_is_refused_while_one_is_left_to_the_default() {
-        let body = br#"{"model":"whatever"}"#;
-        assert!(names_a_configured_model(body, Some("big"), None));
-        assert!(names_a_configured_model(body, None, Some("small")));
-        assert!(names_a_configured_model(body, None, None));
+    fn one_configured_model_still_limits_spending_to_that_model() {
+        let body = br#"{"model":"main"}"#;
+        assert!(names_a_configured_model(body, Some("main[1m]"), None));
+        assert!(!names_a_configured_model(body, Some("other"), None));
+        assert!(!names_a_configured_model(body, None, None));
     }
 
     const STANDING: Standing = Standing {

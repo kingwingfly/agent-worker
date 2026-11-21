@@ -24,6 +24,8 @@ Deploy this Worker alongside the gateway to sell prepaid access. The checkout li
      -d url="$PUBLIC_ORIGIN/tg/webhook" -d secret_token="$TELEGRAM_WEBHOOK_SECRET" \
      -d 'allowed_updates=["message","callback_query","guest_message","stopped_message_generation","pre_checkout_query"]'
    ```
+   The gateway can add missing payment updates to the registered URL when it matches the authenticated webhook or the public origin. If a reverse proxy rewrites the host or path, set the optional gateway variable `TELEGRAM_WEBHOOK_URL` to the exact URL registered with Telegram. For a self-signed certificate or an externally managed forwarding URL, keep the certificate and enable `pre_checkout_query` and `message` on that registration. A temporary failure to read Telegram’s management API still allows an invoice. Telegram collects Stars only after the bot confirms pre-checkout.
+
    Publish the **standalone checkout URL** on your service's website. Customers can see the USD price there before signing in. Inside Telegram, `/topup` buys tokens with Stars. Telegram requires Stars for digital purchases inside Telegram apps. [Telegram digital payments](https://core.telegram.org/bots/payments-stars)
 
 ## Opening chat and approving users
@@ -59,6 +61,8 @@ Keep the RPC for a retired chain available while outstanding payments settle. Re
 
 A customer enters a dollar amount and receives whole tokens at the input price. At the default rates, $1 buys enough for 1,000,000 input tokens or 500,000 output tokens. A call with 100,000 input and 10,000 output uses 120,000 tokens. Both the plan and a top-up of the same dollar amount use the same whole-token conversion. Model calls use the prices in effect when they start. Input includes fresh, cache-write and cache-read tokens. The ledger rounds the output portion up once per call.
 
+For OpenAI-compatible APIs the Worker temporarily reserves a conservative input estimate and capped output before forwarding a request. It settles the wallet from the provider’s reported token counts. Streamed Chat Completions must support `stream_options.include_usage`. For Anthropic Messages, paid mode uses the provider’s input-count endpoint.
+
 Each account's allowance refills every seven days from enrollment. Chat spends the weekly allowance first and then the purchased wallet balance. Wallet tokens persist. A subscription sets the current week's limit to the base allowance times the configured multiplier and carries forward usage already spent. The only refill window is seven days. Adjusting the base or multiplier updates current weekly limits. Disabling the free tier preserves subscriber allowances. Setting the base to zero pauses subscription sales and renewals while wallet spending continues.
 
 The checkout and the bot's private `/subscribe` command show the monthly token charge before confirmation. Only the wallet pays for subscriptions. A subscription renews at the confirmed token price each calendar month. A January 31 subscription renews on February's last day, then on March 31. Cancel in the checkout or with `/unsubscribe` to keep the current paid term and stop its next renewal. If the wallet cannot fund renewal, chat can use remaining wallet tokens and any enabled free allowance. [Cloudflare Durable Object alarms](https://developers.cloudflare.com/durable-objects/api/alarms/)
@@ -67,7 +71,7 @@ On upgrade, existing deployments keep their open or closed state and start with 
 
 ## Buying tokens
 
-1. Once paid access is open and you meet the admission policy, send `/account` in a private chat with the bot. Open the merchant's standalone checkout in your browser and sign in with the code within ten minutes.
+1. Once paid access is open and you meet the admission policy, send `/account` in a private chat with the bot. Open the merchant's standalone checkout in your browser and tap **Copy login code** in Telegram, then paste it in the checkout within ten minutes.
 2. Under **Buy tokens**, enter a USD amount, choose **ETH** or **SOL**, then select **Get payment quote**. The invoice gives you the wallet tokens, exact coin amount, mainnet, recipient, reference and UTC deadline. The checkout checks the merchant's mainnet RPC before issuing the quote.
 3. Approve one transfer on the selected mainnet. Leave enough in your wallet to cover its network fee separately.
    - For **ETH**, choose **Pay with Ethereum wallet**. A compatible browser wallet fills in the recipient, exact native ETH and hex transaction data. Approving submits the hash for verification. To pay manually, copy all three fields into an Ethereum mainnet wallet that supports transaction data, then paste the hash into **Verify payment**. [Ethereum JSON-RPC](https://ethereum.org/developers/docs/apis/json-rpc/)

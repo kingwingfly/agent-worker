@@ -268,9 +268,17 @@ impl SseScrub {
             }
             return self.end_event(out);
         }
+        // Chat Completions streams data-only errors with HTTP 200.
+        if let Some(data) = text.strip_prefix(b"data:")
+            && data.windows(7).any(|s| s == b"\"error\"")
+            && serde_json::from_slice::<Value>(data)
+                .is_ok_and(|v| !v["error"].is_null() || v["type"] == "response.failed")
+        {
+            self.event = Event::Error;
+        }
         let named_error = text
             .strip_prefix(b"event:")
-            .map(|name| name.trim_ascii() == b"error");
+            .map(|name| matches!(name.trim_ascii(), b"error" | b"response.failed"));
         match (self.event, named_error) {
             (Event::Passed, _) => out.extend(line),
             (Event::Unnamed, Some(false)) => {

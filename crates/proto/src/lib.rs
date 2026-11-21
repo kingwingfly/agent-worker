@@ -22,6 +22,7 @@ pub mod env {
     pub const SESSION_TOKEN: &str = "AGENT_SESSION_TOKEN";
     /// UUID used as the Claude session id.
     pub const CLAUDE_SESSION_ID: &str = "AGENT_CLAUDE_SESSION_ID";
+    pub const MODEL_API: &str = "AGENT_MODEL_API";
     /// Model id as the LLM gateway names it.
     pub const MODEL: &str = "AGENT_MODEL";
     /// Model id for background requests (titles, summaries).

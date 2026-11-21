@@ -38,10 +38,10 @@ impl Harness {
         let mut cfg = Config {
             listen: "127.0.0.1:0".parse().unwrap(),
             approver_listen: "127.0.0.1:0".parse().unwrap(),
-            claude_bin: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_claude.sh"),
+            agent_bin: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake_agent.sh"),
             out_dir: work_dir.join("out"),
             work_dir,
-            claude_config_dir: dir.path().join("claude"),
+            state_dir: dir.path().join("claude"),
             runtime_dir: dir.path().join("run"),
             settings: None,
             system_prompt: None,
@@ -50,7 +50,6 @@ impl Harness {
             session_id: SESSION_ID.into(),
             upstream: None,
             model: None,
-            small_model: None,
             state_max_bytes: 1 << 20,
         };
         customize(&mut cfg);
@@ -99,7 +98,7 @@ impl Harness {
     }
 
     fn claude_args(&self) -> Vec<String> {
-        fs::read_to_string(self.cfg.claude_config_dir.join("args"))
+        fs::read_to_string(self.cfg.state_dir.join("args"))
             .unwrap()
             .lines()
             .map(str::to_owned)
@@ -261,8 +260,6 @@ async fn a_turn_streams_events_and_ends_with_the_result() {
             .any(|pair| pair == ["--session-id", SESSION_ID]),
         "{args:?}"
     );
-    assert!(args.contains(&"mcp__approver__permission_prompt".to_owned()));
-    assert!(args.contains(&"--include-partial-messages".to_owned()));
     // The MCP servers are given inline, with the approver at the address really bound.
     let position = args.iter().position(|arg| arg == "--mcp-config").unwrap();
     let servers: serde_json::Value = serde_json::from_str(&args[position + 1]).unwrap();
@@ -512,7 +509,7 @@ async fn a_change_of_effort_reaches_the_running_claude_and_a_new_one_starts_at_i
     let (mut socket, _) = harness.connect().await;
     // What the fake CLI wrote to `file` since this was last asked.
     let recorded = |file: &str| {
-        let path = harness.cfg.claude_config_dir.join(file);
+        let path = harness.cfg.state_dir.join(file);
         let lines = fs::read_to_string(&path).unwrap_or_default();
         let _ = fs::remove_file(&path);
         lines.lines().map(str::to_owned).collect::<Vec<_>>()
@@ -587,7 +584,7 @@ async fn a_turn_interrupted_before_claude_picked_it_up_is_not_run_again() {
 
 #[tokio::test]
 async fn a_claude_that_keeps_dying_fails_the_turn_after_one_retry() {
-    let harness = Harness::start_with(|cfg| cfg.claude_bin = "/bin/false".into()).await;
+    let harness = Harness::start_with(|cfg| cfg.agent_bin = "/bin/false".into()).await;
     let harness = Harness::claim(harness).await;
     let (mut socket, _) = harness.connect().await;
 

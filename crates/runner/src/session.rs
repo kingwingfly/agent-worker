@@ -1,4 +1,4 @@
-//! The session actor: the single owner of the `claude` process, the turn in progress,
+//! The session actor: the single owner of the Pi process, the turn in progress,
 //! pending permission prompts and the replay buffer.
 //!
 //! Everything reaches it as a message, from the WebSocket, from the approval tool and
@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    claude::{self, ChildEvent, Claude, Piece},
+    agent::{self, Agent, ChildEvent, Piece},
     config::Config,
     state::{self, Listing},
 };
@@ -71,7 +71,7 @@ impl SessionHandle {
         })
     }
 
-    /// Whether `claude` has been launched at least once. State can only be restored
+    /// Whether the agent has been launched at least once. State can only be restored
     /// before that.
     pub async fn started(&self) -> bool {
         let (reply, answer) = oneshot::channel();
@@ -85,32 +85,32 @@ struct Turn {
     text: String,
     /// The level the message is to be answered at.
     effort: Option<Effort>,
-    /// Identifies the user message in Claude's stream.
+    /// Identifies the user message in Agent's stream.
     message_uuid: String,
-    /// Claude has picked the message up, so the next `result` is its answer.
+    /// Agent has picked the message up, so the next `result` is its answer.
     acknowledged: bool,
     /// The message was already sent to a second process after the first one died on it.
     resent: bool,
     /// Output directory listing when the turn began.
     before: Listing,
     interrupted: bool,
-    /// The text Claude is writing, as far as its pieces have arrived.
+    /// The text Agent is writing, as far as its pieces have arrived.
     writing: String,
     /// When that was last passed on.
     partial_sent: Option<Instant>,
 }
 
 impl Turn {
-    /// Takes in a piece of the response Claude is receiving. Returns the text so far
+    /// Takes in a piece of the response Agent is receiving. Returns the text so far
     /// when it is time to pass it on again. Its end need not be: the finished message
     /// follows the last piece at once, as an event.
     fn write(&mut self, line: &Value) -> Option<FromRunner> {
-        // Like a `result`, a piece that comes before Claude picked the message up
+        // Like a `result`, a piece that comes before Agent picked the message up
         // belongs to something else.
         if !self.acknowledged {
             return None;
         }
-        match claude::piece(line)? {
+        match agent::piece(line)? {
             Piece::Begin => {
                 self.writing.clear();
                 None
@@ -136,10 +136,10 @@ impl Turn {
 
 struct Session {
     cfg: Arc<Config>,
-    /// `--mcp-config` JSON for every Claude this session launches.
+    /// `--mcp-config` JSON for every Agent this session launches.
     mcp_config: String,
     child_events: mpsc::UnboundedSender<ChildEvent>,
-    claude: Option<Claude>,
+    agent: Option<Agent>,
     /// Bumped on every launch; events from an older process are ignored.
     generation: u64,
     started: bool,
@@ -160,7 +160,7 @@ pub fn spawn(cfg: Arc<Config>, mcp_config: String) -> SessionHandle {
         cfg,
         mcp_config,
         child_events,
-        claude: None,
+        agent: None,
         generation: 0,
         started: false,
         seq: 0,
@@ -259,21 +259,21 @@ impl Session {
     async fn on_child_event(&mut self, event: ChildEvent) {
         match event {
             ChildEvent::Line { generation, line } if generation == self.generation => {
-                if let Some(reason) = claude::refused_control_request(&line) {
-                    tracing::warn!("claude refused a change of effort: {reason}");
+                if let Some(reason) = agent::refused_control_request(&line) {
+                    tracing::warn!("agent refused a change of effort: {reason}");
                 }
                 let Some(turn) = &mut self.turn else {
-                    tracing::debug!("dropping claude output outside a turn");
+                    tracing::debug!("dropping agent output outside a turn");
                     return;
                 };
-                if claude::is_stream_event(&line) {
+                if agent::is_stream_event(&line) {
                     // Not an event of the turn: these are neither numbered nor kept.
                     if let Some(partial) = turn.write(&line) {
                         self.send(partial);
                     }
                     return;
                 }
-                turn.acknowledged |= claude::is_replay_of(&line, &turn.message_uuid);
+                turn.acknowledged |= agent::is_replay_of(&line, &turn.message_uuid);
                 let turn_id = turn.id.clone();
                 let result =
                     (turn.acknowledged && line["type"] == "result").then(|| turn_result(&line));
@@ -288,9 +288,9 @@ impl Session {
             }
             ChildEvent::Exited { generation, detail } if generation == self.generation => {
                 tracing::info!("{detail}");
-                self.claude = None;
+                self.agent = None;
                 match &mut self.turn {
-                    // Checked first: a turn the user stopped is over, even if Claude had
+                    // Checked first: a turn the user stopped is over, even if Agent had
                     // not picked its message up yet. Sending it again would run exactly
                     // what was cancelled.
                     Some(turn) if turn.interrupted => {
@@ -300,7 +300,7 @@ impl Session {
                         };
                         self.finish_turn(result).await;
                     }
-                    // Claude exits shortly after an interrupted turn, and the runner only
+                    // Agent exits shortly after an interrupted turn, and the runner only
                     // learns of an exit from this event, so the next message can land in
                     // a process that is already on its way out. A message that was never
                     // acknowledged was never acted on, which makes sending it again safe.
@@ -375,16 +375,16 @@ impl Session {
         self.deliver().await;
     }
 
-    /// Hands the current turn's message to Claude, launching it first if necessary.
+    /// Hands the current turn's message to Agent, launching it first if necessary.
     async fn deliver(&mut self) {
         let Some(turn) = &self.turn else { return };
         let (message_uuid, text) = (turn.message_uuid.clone(), turn.text.clone());
         let effort = turn.effort;
 
-        if self.claude.is_none() {
+        if self.agent.is_none() {
             self.generation += 1;
             let resume = self.cfg.has_transcript();
-            match Claude::spawn(
+            match Agent::spawn(
                 &self.cfg,
                 &self.mcp_config,
                 resume,
@@ -392,8 +392,8 @@ impl Session {
                 self.generation,
                 self.child_events.clone(),
             ) {
-                Ok(claude) => {
-                    self.claude = Some(claude);
+                Ok(agent) => {
+                    self.agent = Some(agent);
                     self.started = true;
                 }
                 Err(error) => {
@@ -403,18 +403,18 @@ impl Session {
                 }
             }
         }
-        let claude = self.claude.as_mut().expect("claude was just started");
+        let agent = self.agent.as_mut().expect("agent was just started");
         // A process that was launched for an earlier turn may be at another level.
-        let written = match claude.set_effort(effort).await {
-            Ok(()) => claude.send_user_message(&message_uuid, &text).await,
+        let written = match agent.set_effort(effort).await {
+            Ok(()) => agent.send_user_message(&message_uuid, &text).await,
             Err(error) => Err(error),
         };
         if let Err(error) = written {
             // The process is gone or going. Make sure of it; its exit event then decides
             // whether the message is sent again or the turn fails.
-            tracing::warn!(%error, "could not write to claude");
-            claude.kill();
-            self.claude = None;
+            tracing::warn!(%error, "could not write to agent");
+            agent.kill();
+            self.agent = None;
         }
     }
 
@@ -433,8 +433,8 @@ impl Session {
     fn interrupt(&mut self) {
         let Some(turn) = &mut self.turn else { return };
         turn.interrupted = true;
-        if let Some(claude) = &self.claude {
-            claude.interrupt();
+        if let Some(agent) = &self.agent {
+            agent.interrupt();
         }
         self.deny_pending("Interrupted by the user.");
     }

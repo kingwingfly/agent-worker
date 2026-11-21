@@ -4,7 +4,7 @@
 # Keywords in the message select a behaviour: pdf, crash, slow, stale, linger, sluggish,
 # typed. A control request is answered, and the effort it sets is recorded.
 
-printf '%s\n' "$@" > "$CLAUDE_CONFIG_DIR/args"
+printf '%s\n' "$@" > "$AGENT_STATE_DIR/args"
 
 # One piece of a response, as `--include-partial-messages` prints them: $1 is the model's
 # event and $2 the tool call of the sub-agent it comes from, if it comes from one.
@@ -22,7 +22,7 @@ trap 'kill $! 2>/dev/null
 
 while IFS= read -r line; do
   if [[ $line == *'"type":"control_request"'* ]]; then
-    sed -n 's/.*"effortLevel":"\{0,1\}\([a-z]*\).*/\1/p' <<<"$line" >> "$CLAUDE_CONFIG_DIR/efforts"
+    sed -n 's/.*"effortLevel":"\{0,1\}\([a-z]*\).*/\1/p' <<<"$line" >> "$AGENT_STATE_DIR/efforts"
     request_id=$(sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p' <<<"$line")
     echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$request_id\"}}"
     continue
