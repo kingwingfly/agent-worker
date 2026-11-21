@@ -4,6 +4,8 @@ import { nativeAmount, reference, validAddress } from './chain.js'
 
 const schema = [
   'CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, body TEXT NOT NULL)',
+  `CREATE TABLE IF NOT EXISTS model_provider (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+    base_url TEXT, api_key TEXT, CHECK ((base_url IS NULL) = (api_key IS NULL)))`,
   'CREATE TABLE IF NOT EXISTS deposit_addresses (chain TEXT PRIMARY KEY, address TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, created_at INTEGER, wallet_tokens INTEGER NOT NULL, blocked INTEGER DEFAULT 0)',
   `CREATE TABLE IF NOT EXISTS chat_access (user TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'none',
@@ -67,6 +69,42 @@ export class Ledger {
   run(sql, ...params) { return this.sql.exec(sql, ...params) }
   all(sql, ...params) { return this.run(sql, ...params).toArray() }
   one(sql, ...params) { return this.all(sql, ...params)[0] }
+
+  providerStatus() {
+    const row = this.one('SELECT base_url,revision FROM model_provider WHERE id=1')
+    return { source: row?.base_url ? 'dashboard' : 'wrangler', base_url: row?.base_url ?? '', revision: row?.revision ?? 0 }
+  }
+  // Only the gateway's private binding reads the credential-bearing projection.
+  providerConnection() {
+    return this.one('SELECT base_url,api_key FROM model_provider WHERE id=1 AND base_url IS NOT NULL') ?? null
+  }
+  configureProvider(body) {
+    const current = this.providerStatus()
+    check(body.revision === current.revision, 'Provider settings changed. Reload the page before saving.', 409)
+    let base = null, key = null
+    if (body.use_wrangler === true) {
+      check(body.base_url === undefined && body.api_key === undefined, 'Choose either a dashboard provider or Wrangler settings.')
+    } else {
+      const raw = body.base_url
+      const url = typeof raw === 'string' && raw.length <= 2048 && /^https:\/\//i.test(raw)
+        && !/[\s\\?#\u0000-\u001f\u007f]/u.test(raw) && URL.canParse(raw) ? new URL(raw) : null
+      check(url && !url.username && !url.password, 'Enter an HTTPS base URL without credentials, a query or a fragment.')
+      base = url.href.replace(/\/+$/, '')
+      if (body.api_key === undefined || body.api_key === '') {
+        check(current.base_url && new URL(current.base_url).origin === url.origin,
+          'Enter the API key for this provider. A new provider host requires its own key.')
+        key = this.providerConnection().api_key
+      } else {
+        check(typeof body.api_key === 'string' && body.api_key.length <= 4096 && !/[^!-~]/u.test(body.api_key),
+          'Enter an API key of up to 4096 printable characters without spaces.')
+        key = body.api_key
+      }
+    }
+    this.run(`INSERT INTO model_provider (id,revision,base_url,api_key) VALUES (1,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,base_url=excluded.base_url,api_key=excluded.api_key`,
+      current.revision + 1, base, key)
+    return this.providerStatus()
+  }
 
   settings() {
     const row = this.one('SELECT body FROM settings WHERE id=1')

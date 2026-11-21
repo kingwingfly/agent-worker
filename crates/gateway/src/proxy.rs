@@ -14,8 +14,8 @@ use futures_util::{Stream, StreamExt, stream};
 use serde_json::json;
 use wasm_bindgen::JsValue;
 use worker::{
-    ByteStream, Context, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result, Stub,
-    console_error, js_sys::Uint8Array,
+    ByteStream, Context, Env, Fetch, Headers, Method, Request, RequestInit, RequestRedirect,
+    Response, Result, Stub, console_error, js_sys::Uint8Array,
 };
 
 use crate::{
@@ -130,9 +130,12 @@ pub(crate) fn rebuilt(
     target: &str,
     headers: Headers,
     body: &[u8],
+    redirect: RequestRedirect,
 ) -> Result<Request> {
     let mut init = RequestInit::new();
-    init.with_method(method).with_headers(headers);
+    init.with_method(method)
+        .with_headers(headers)
+        .with_redirect(redirect);
     if !body.is_empty() {
         init.with_body(Some(JsValue::from(Uint8Array::from(body))));
     }
@@ -143,7 +146,13 @@ pub(crate) fn rebuilt(
 /// a buffered body can be sent anywhere without the caveats of a streamed one.
 async fn retarget(mut request: Request, target: &str, headers: Headers) -> Result<Request> {
     let body = request.bytes().await?;
-    rebuilt(request.method(), target, headers, &body)
+    rebuilt(
+        request.method(),
+        target,
+        headers,
+        &body,
+        RequestRedirect::Follow,
+    )
 }
 
 /// How much of what the gateway said goes into one line of the log.
@@ -170,6 +179,12 @@ pub(crate) fn kept_headers(response: &Response) -> Result<Headers> {
 /// The answer to a model call that failed, in place of the gateway's own: what kind of
 /// failure it was, and nothing about where it happened.
 pub(crate) fn failure(status: u16, said: &[u8], headers: Headers) -> Result<Response> {
+    // Never forward provider credentials to a redirect destination.
+    let status = if (300..400).contains(&status) {
+        502
+    } else {
+        status
+    };
     headers.set("content-type", "application/json")?;
     let body = scrub::error_body(Some(status), said);
     Ok(Response::from_json(&body)?
@@ -282,11 +297,6 @@ async fn forward(
         .query()
         .map(|query| format!("?{query}"))
         .unwrap_or_default();
-    let base = cfg
-        .llm_base_url
-        .strip_suffix("/v1")
-        .unwrap_or(&cfg.llm_base_url);
-    let target = format!("{base}{path}{query}");
     if cfg.model_api != calls::ModelApi::Messages {
         match billing::model::completion_body(&body, cfg.model_api) {
             Ok(normalized) => body = normalized,
@@ -294,10 +304,37 @@ async fn forward(
         }
     }
 
+    // Resolve once: a key rotation between pre-count and generation applies to the next call.
+    let saved = if cfg.billing_enabled {
+        match billing::provider(env).await {
+            Ok(provider) => provider,
+            Err(_) => {
+                return refused(
+                    503,
+                    "api_error",
+                    "Model provider settings are temporarily unavailable.",
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let Some(provider) = saved.as_ref().or(cfg.model_provider.as_ref()) else {
+        return refused(
+            503,
+            "api_error",
+            "The model provider is not configured. Contact the operator.",
+        );
+    };
+    let base = provider
+        .base_url
+        .strip_suffix("/v1")
+        .unwrap_or(&provider.base_url);
+    let target = format!("{base}{path}{query}");
     let headers = forwarded_headers(&request)?;
     match cfg.llm_auth {
-        LlmAuth::Bearer => headers.set("authorization", &format!("Bearer {}", cfg.llm_api_key))?,
-        LlmAuth::ApiKey => headers.set("x-api-key", &cfg.llm_api_key)?,
+        LlmAuth::Bearer => headers.set("authorization", &format!("Bearer {}", provider.api_key))?,
+        LlmAuth::ApiKey => headers.set("x-api-key", &provider.api_key)?,
     }
     let reservation = if let Some(user) = payer {
         let count_target = format!("{base}/v1/messages/count_tokens{query}");
@@ -309,9 +346,15 @@ async fn forward(
         None
     };
     let upstream = async {
-        Fetch::Request(rebuilt(method, &target, headers, &body)?)
-            .send()
-            .await
+        Fetch::Request(rebuilt(
+            method,
+            &target,
+            headers,
+            &body,
+            RequestRedirect::Manual,
+        )?)
+        .send()
+        .await
     }
     .await;
     let mut response = match upstream {

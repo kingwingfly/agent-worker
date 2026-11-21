@@ -147,10 +147,10 @@ With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in fr
    npx wrangler r2 bucket create agent-worker-state
    npx wrangler secret put TELEGRAM_BOT_TOKEN
    npx wrangler secret put TELEGRAM_WEBHOOK_SECRET   # any random string
-   npx wrangler secret put LLM_API_KEY
+   npx wrangler secret put LLM_API_KEY               # for a Wrangler-managed model provider
    npx wrangler secret put SESSION_TOKEN_SECRET      # a random string of 16 characters or more
    ```
-3. `npx wrangler deploy`. It refuses to deploy while a secret named under `[secrets]` in `wrangler.toml` is not set. The first deploy builds and pushes both images, which takes a few minutes. The agent image sets the modes of the files it takes from the checkout itself, so you can close `containers/agent/system.md` or a skill to the other users of the machine you build on; the agent, which is not root in its container, reads them all the same.
+3. If you enabled billing and want to enter your provider credentials in the dashboard, omit `LLM_BASE_URL` and remove `LLM_API_KEY` from `[secrets].required`. Run `npx wrangler deploy`. It requires every secret named under `[secrets]` in `wrangler.toml`. The first deploy builds and pushes both images, which takes a few minutes. The agent image sets the modes of the files it takes from the checkout itself, so you can close `containers/agent/system.md` or a skill to the other users of the machine you build on; the agent, which is not root in its container, reads them all the same.
 4. Register the webhook with the same secret:
    ```sh
    curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
@@ -163,7 +163,7 @@ With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in fr
 
 ### The LLM gateway
 
-Set `LLM_BASE_URL`, `MODEL` and `LLM_API_FORMAT` in Wrangler and store the provider credential in the Worker secret `LLM_API_KEY`. A versioned base URL ending in `/v1` is also accepted. Choose the format implemented by your endpoint.
+Set `MODEL`, `LLM_API_FORMAT` and the provider’s authentication style in Wrangler. Supply `LLM_BASE_URL` and the Worker secret `LLM_API_KEY` there, or, with billing enabled, save both in **Admin → Model provider**. A dashboard-only deployment can omit the URL and remove `LLM_API_KEY` from the gateway’s `[secrets].required` list. The gateway uses a saved pair starting with the next model request. Use the provider’s HTTPS endpoint, with an optional trailing `/v1`. Choose the format implemented by that endpoint.
 
 | Provider API | `LLM_API_FORMAT` | Model endpoint |
 | --- | --- | --- |
@@ -279,7 +279,7 @@ To try a change without building the image, install Chromium or Chrome and Pytho
 | Variable | Default | |
 |---|---|---|
 | `PUBLIC_ORIGIN` | required | Where containers reach the Worker |
-| `LLM_BASE_URL` | required | Gateway base URL, with optional `/v1` |
+| `LLM_BASE_URL`, `LLM_API_KEY` | required for model calls unless saved in the dashboard | Provider base URL and its API key. Store the Wrangler key as a secret. |
 | `LLM_API_FORMAT` | `anthropic-messages` | `anthropic-messages`, `openai-completions` or `openai-responses` |
 | `LLM_AUTH_STYLE` | `bearer` | `bearer` or `x-api-key` |
 | `MODEL`, `SMALL_MODEL` | deployment-specific | Set `MODEL` to the upstream model ID. `SMALL_MODEL` is an optional secondary ID allowed by the proxy. |

@@ -1,5 +1,6 @@
 //! Deployment settings, read from the Worker's variables and secrets.
 
+use serde::Deserialize;
 use worker::{Env, Result};
 
 use crate::{calls::ModelApi, platform::error};
@@ -42,7 +43,13 @@ impl AllowedUsers {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Deserialize)]
+pub struct ModelProvider {
+    pub base_url: String,
+    pub api_key: String,
+}
+
+#[derive(Clone)]
 pub struct Config {
     /// Origin agent containers reach this Worker at, without a trailing slash.
     pub public_origin: String,
@@ -53,10 +60,9 @@ pub struct Config {
     pub registered_webhook: Option<String>,
     /// Key for signing session tokens.
     pub token_secret: String,
-    /// Base URL of an Anthropic Messages compatible gateway, without `/v1`.
-    pub llm_base_url: String,
+    /// The Wrangler fallback is usable only when both bindings are present.
+    pub model_provider: Option<ModelProvider>,
     pub model_api: ModelApi,
-    pub llm_api_key: String,
     pub llm_auth: LlmAuth,
     pub model: Option<String>,
     pub small_model: Option<String>,
@@ -155,9 +161,12 @@ impl Config {
             webhook_secret: secret(env, "TELEGRAM_WEBHOOK_SECRET")?,
             registered_webhook: var(env, "TELEGRAM_WEBHOOK_URL"),
             token_secret: token_secret(env)?,
-            llm_base_url: required(env, "LLM_BASE_URL")?
-                .trim_end_matches('/')
-                .to_owned(),
+            model_provider: var(env, "LLM_BASE_URL").zip(var(env, "LLM_API_KEY")).map(
+                |(base_url, api_key)| ModelProvider {
+                    base_url: base_url.trim_end_matches('/').to_owned(),
+                    api_key,
+                },
+            ),
             model_api: match var(env, "LLM_API_FORMAT").as_deref() {
                 None | Some("anthropic-messages") => ModelApi::Messages,
                 Some("openai-completions") => ModelApi::ChatCompletions,
@@ -168,7 +177,6 @@ impl Config {
                     ));
                 }
             },
-            llm_api_key: secret(env, "LLM_API_KEY")?,
             llm_auth: match var(env, "LLM_AUTH_STYLE").as_deref() {
                 None | Some("bearer") => LlmAuth::Bearer,
                 Some("x-api-key") => LlmAuth::ApiKey,

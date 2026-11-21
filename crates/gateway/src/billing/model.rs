@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use agent_proto::Usage;
 use serde_json::{Value, json};
-use worker::{Delay, Env, Fetch, Headers, Method, Response, Result, console_error};
+use worker::{
+    Delay, Env, Fetch, Headers, Method, RequestRedirect, Response, Result, console_error,
+};
 
 use super::post;
 use crate::{
@@ -245,6 +247,7 @@ pub async fn prepare(
                 count_target,
                 headers.clone(),
                 &serde_json::to_vec(&count_body(&message))?,
+                RequestRedirect::Manual,
             )?;
             let mut count = Fetch::Request(request).send().await?;
             if !(200..300).contains(&count.status_code()) {

@@ -112,6 +112,47 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
   const blocked = await get('/admin/api/users/'+user,customer)
   assert.equal(blocked.status,403)
 
+  await t.test('only the gateway can read a saved provider credential', async () => {
+    const path = '/admin/api/provider', base = 'https://llm.test/team/v1'
+    const initial = {source:'wrangler', base_url:'', revision:0}
+    const change = body => adminPost(path, body)
+    const connection = async () => data(await gateway('/provider', {}))
+    assert.deepEqual(await data(await adminGet(path)), initial)
+    assert.equal(await connection(), null)
+    assert.equal((await get(path, customer)).status, 403)
+    assert.equal((await send(path, {revision:0, use_wrangler:true}, customer)).status, 403)
+    assert.equal((await send('/internal/provider', {}, customer)).status, 404)
+    assert.equal((await send('/provider', {}, customer)).status, 404)
+    assert.equal((await adminPost(path, {revision:0, use_wrangler:true}, {origin:'https://another.test'})).status, 403)
+    assert.equal((await change({revision:0, base_url:base})).status, 400)
+    const key = 'fixture-key-one'
+    for (const url of ['http://llm.test', 'https://user:pass@llm.test', base+'?', base+'#token', base+'\\extra']) {
+      assert.equal((await change({revision:0, base_url:url, api_key:key})).status, 400)
+    }
+    assert.equal((await change({revision:0, base_url:base, api_key:'bad\r\nheader'})).status, 400)
+    const saved = await change({revision:0, base_url:base+'/', api_key:key})
+    assert.match(saved.headers.get('cache-control'), /no-store/)
+    assert.deepEqual(await data(saved), {source:'dashboard', base_url:base, revision:1})
+    assert.deepEqual(await connection(), {base_url:base, api_key:key})
+    for (const route of [path, '/admin/api/settings', '/api/pricing', '/api/account']) {
+      const response = await (route.startsWith('/admin/') ? adminGet(route) : get(route,customer))
+      assert.equal(response.status, 200)
+      assert.equal((await response.text()).includes(key), false)
+    }
+    assert.equal((await change({revision:1, base_url:'https://llm.test:8443', api_key:''})).status, 400)
+    assert.equal((await change({revision:0, use_wrangler:true})).status, 409)
+    assert.deepEqual(await connection(), {base_url:base, api_key:key})
+    const otherPath = 'https://llm.test/new'
+    await data(await change({revision:1, base_url:otherPath, api_key:''}))
+    assert.deepEqual(await connection(), {base_url:otherPath, api_key:key})
+    const rotated = await data(await change({revision:2, base_url:'https://other.test', api_key:'fixture-key-two'}))
+    assert.deepEqual(rotated, {source:'dashboard', base_url:'https://other.test', revision:3})
+    assert.equal((await connection()).api_key, 'fixture-key-two')
+    assert.deepEqual(await data(await change({revision:3, use_wrangler:true})), {...initial, revision:4})
+    assert.equal(await connection(), null)
+    assert.equal((await change({revision:0, base_url:base, api_key:key})).status, 409)
+  })
+
   assert.deepEqual((await data(await get('/api/account',customer))).chains,[])
   assert.equal((await send('/api/invoice',{chain:'ETH',usd:'10'},customer)).status,403)
   assert.equal((await gateway('/topup',{user,usd:'1'})).status,403)

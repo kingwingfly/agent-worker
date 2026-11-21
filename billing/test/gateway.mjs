@@ -21,6 +21,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   const registration = {url:'https://agent.test/tg/webhook',has_custom_certificate:false,max_connections:23,
     allowed_updates:['message','callback_query','guest_message','stopped_message_generation','poll']}
   let unavailableInfo = false
+  let rotateAfterCount
   const gateway = enabled => ({
     name:enabled?'paid':'free', compatibilityDate:'2026-10-01', modulesRoot:build,
     modules:[{type:'ESModule',path:build+'index.js'},{type:'CompiledWasm',path:build+'index_bg.wasm'}],
@@ -35,6 +36,9 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   chatGateway.bindings.LLM_API_FORMAT = 'openai-completions'
   chatGateway.bindings.LLM_BASE_URL = 'https://model.test/v1'
   const responsesGateway = {...chatGateway, name:'responses',bindings:{...chatGateway.bindings,LLM_API_FORMAT:'openai-responses'}}
+  delete responsesGateway.bindings.LLM_BASE_URL
+  delete responsesGateway.bindings.LLM_API_KEY
+  responsesGateway.bindings.LLM_AUTH_STYLE = 'x-api-key'
   const mf=new Miniflare(convertV4MiniflareOptions({workers:[gateway(true),gateway(false),chatGateway,responsesGateway,{
     name:'merchant', ...billingModules, compatibilityDate:'2026-10-01',
     routes:['bill.test/*'], access:{ aud:'local-billing-admin' },
@@ -84,10 +88,13 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
         }
         return Response.json({ok:true,result:{message_id:sent.length}})
       }
-      assert.equal(url.hostname,'model.test')
-      models.push({path:url.pathname,query:url.search,body})
+      assert.ok(['model.test','dashboard-model.test'].includes(url.hostname))
+      models.push({host:url.hostname,path:url.pathname,query:url.search,body,auth:req.headers.get('authorization')})
+      if (url.pathname.startsWith('/redirect/')) return Response.redirect('https://model.test/v1/responses', 307)
       if (url.pathname === '/v1/responses') {
-        assert.equal(req.headers.get('authorization'), 'Bearer test-model-key')
+        assert.equal(url.hostname, 'dashboard-model.test')
+        assert.equal(req.headers.get('x-api-key'), 'fixture-responses')
+        assert.equal(req.headers.get('authorization'), null)
         assert.equal(body.store, false)
         assert.equal(body.reasoning, undefined)
         const usage={input_tokens:12,output_tokens:3,input_tokens_details:{cached_tokens:4}}
@@ -100,7 +107,14 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
         const usage={prompt_tokens:12,completion_tokens:3,prompt_tokens_details:{cached_tokens:4}}
         return new Response('data: '+JSON.stringify({choices:[],usage})+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}})
       }
-      if(url.pathname.endsWith('/count_tokens')) return Response.json({input_tokens:4})
+      if(url.pathname.endsWith('/count_tokens')) {
+        if (rotateAfterCount) {
+          const rotate = rotateAfterCount
+          rotateAfterCount = null
+          await rotate()
+        }
+        return Response.json({input_tokens:4})
+      }
       if(body.stream) return new Response('event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n',
         {headers:{'content-type':'text/event-stream'}})
       return Response.json({type:'message',content:[],usage:{input_tokens:4,output_tokens:6}})
@@ -112,6 +126,11 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   const ask=(target,options={})=>target.fetch('https://agent.test/llm/v1/messages?beta=true',post({model:'large',messages:[{role:'user',content:'hi'}],max_tokens:50,...options},
     {authorization:'Bearer '+token('tg:'+group)}))
   const tool=path=>paid.fetch('https://agent.test'+path,{headers:{authorization:'Bearer '+token('tg:'+group)}})
+  async function setProvider(fields) {
+    const url = 'https://bill.test/admin/api/provider'
+    const {revision} = await (await mf.dispatchFetch(url)).json()
+    assert.equal((await mf.dispatchFetch(url,post({...fields,revision}))).status, 200)
+  }
   const config=await (await mf.dispatchFetch('https://bill.test/admin/api/settings')).json()
   assert.equal(config.mode,'closed')
   await webhook(paid,message('/account'))
@@ -148,8 +167,16 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   await webhook(paid,message('hello',group))
   assert.equal((await tool('/mcp')).status,200)
   const readAccount=async ()=>(await mf.dispatchFetch('https://bill.test/admin/api/users/'+person)).json()
+  const base_url = 'https://dashboard-model.test/tenant/v1'
+  await setProvider({base_url, api_key:'fixture-first'})
+  rotateAfterCount = () => setProvider({base_url, api_key:'fixture-rotated'})
+  const beforeRotation = models.length
   const earlyError=await ask(paid,{stream:true})
   assert.match(await earlyError.text(),/event: error/)
+  assert.deepEqual(models.slice(beforeRotation).map(m=>[m.host,m.path,m.auth]), [
+    ['dashboard-model.test','/tenant/v1/messages/count_tokens','Bearer fixture-first'],
+    ['dashboard-model.test','/tenant/v1/messages','Bearer fixture-first']
+  ])
   for(let i=0;i<30 && (await readAccount()).available_tokens!==16;i++) {
     await new Promise(resolve=>setTimeout(resolve,20))
   }
@@ -158,12 +185,15 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   const context={edits:[{type:'clear_tool_uses_20250919'}]}
   const answer=await ask(paid,{context_management:context})
   assert.equal(answer.status,200,await answer.text())
-  assert.deepEqual(models.slice(beforeAnswer).map(m=>m.path),['/v1/messages/count_tokens','/v1/messages'])
+  assert.deepEqual(models.slice(beforeAnswer).map(m=>m.path),['/tenant/v1/messages/count_tokens','/tenant/v1/messages'])
   for(const request of models.slice(beforeAnswer)) {
+    assert.equal(request.host,'dashboard-model.test')
+    assert.equal(request.auth,'Bearer fixture-rotated')
     assert.equal(request.query,'?beta=true')
     assert.deepEqual(request.body.context_management,context)
   }
   assert.equal(models.at(-1).body.max_tokens,6)
+  await setProvider({use_wrangler:true})
   for(let i=0;i<25;i++){
     const detail=await (await mf.dispatchFetch('https://bill.test/admin/api/users/'+person)).json()
     if(detail.billable_tokens===10) break
@@ -284,6 +314,18 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   const respond=body=>responses.fetch('https://agent.test/llm/v1/responses',post(body,headers))
   const input={model:'large',reasoning:{effort:'none'},input:[{role:'user',content:[{type:'input_text',text:'hello'}]}],stream:true,max_output_tokens:10000}
   assert.equal((await respond({...input,previous_response_id:'external'})).status,400)
+  const beforeSetup = models.length
+  assert.equal((await respond(input)).status,503)
+  assert.equal(models.length,beforeSetup)
+  assert.equal(await balance(),beforeChat-18)
+  await setProvider({base_url:'https://dashboard-model.test/redirect', api_key:'fixture-redirect'})
+  const redirected = await respond(input)
+  assert.equal(redirected.status,502)
+  assert.equal(redirected.headers.get('location'),null)
+  assert.deepEqual(models.slice(beforeSetup).map(m=>m.host),['dashboard-model.test'])
+  for(let i=0;i<50 && await balance()!==beforeChat-18;i++) await new Promise(resolve=>setTimeout(resolve,20))
+  assert.equal(await balance(),beforeChat-18)
+  await setProvider({base_url:'https://dashboard-model.test/v1', api_key:'fixture-responses'})
   const response=await respond(input)
   assert.equal(response.status,200,await response.text())
   assert.ok(models.at(-1).body.max_output_tokens<10000)
@@ -295,4 +337,8 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   assert.equal((await ask(free)).status,200)
   assert.equal(models.length,before+1)
   assert.equal(models.at(-1).body.max_tokens,50)
+  assert.equal(models.at(-1).host,'model.test')
+  assert.equal(models.at(-1).auth,'Bearer test-model-key')
+  await setProvider({use_wrangler:true})
+  assert.equal((await respond(input)).status,503)
 })

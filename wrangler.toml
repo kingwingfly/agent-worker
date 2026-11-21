@@ -23,6 +23,8 @@ enabled = true
 # `wrangler deploy` refuses to deploy while one named here is not set, rather than leave
 # the Worker answering 500 to everything. Name the secrets MCP_CONTAINER_ENV lists here
 # too: `wrangler dev` takes from `.dev.vars` only the secrets named here.
+# With billing enabled, you can omit LLM_API_KEY from this list and set the URL
+# and key together in Admin → Model provider.
 [secrets]
 required = [
   "TELEGRAM_BOT_TOKEN",

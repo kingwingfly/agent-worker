@@ -14,7 +14,7 @@ import { applicationMessages, check, HOUR, integer, plan, Problem, userId, uuid 
 
 const NO_STORE = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
 const SESSION = '__Host-billing'
-const INTERNAL = new Set(['/access', '/reserve', '/settle', '/record', '/welcome', '/account', '/apply', '/topup', '/subscribe', '/unsubscribe', '/support', '/stars'])
+const INTERNAL = new Set(['/access', '/reserve', '/settle', '/record', '/welcome', '/account', '/apply', '/topup', '/subscribe', '/unsubscribe', '/support', '/stars', '/provider'])
 const TEXT_FILE = /\.(?:txt|md|csv|tsv|json|jsonl|log|ya?ml|toml|xml|py|rs|js|ts|css|sql|sh)$/i
 const PREVIEW_BYTES = 32 * 1024
 // Serve these small files directly so Cloudflare delivers its authenticated Access
@@ -263,6 +263,7 @@ export class BillingLedger extends DurableObject {
   cookie(value, age) { return `${SESSION}=${value}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict` }
   async internal(action, body, now) {
     const book = this.book
+    if (action === 'provider') return book.providerConnection()
     if (action === 'account') {
       const code = crypto.randomUUID(), hash = await tokenHash(code)
       return this.atomic(() => {
@@ -325,6 +326,8 @@ export class BillingLedger extends DurableObject {
     }
     if (get && route === 'deposits') return json(book.paymentOptions())
     if (post && route === 'deposits') return json(this.atomic(() => book.setDeposits(body)))
+    if (get && route === 'provider') return json(book.providerStatus())
+    if (post && route === 'provider') return json(this.atomic(() => book.configureProvider(body)))
     if (get && route === 'applications') return json(book.applications(Number(query.get('offset') || 0)))
     if (get && route === 'users') return json(book.users(query.get('q') || '', Number(query.get('offset') || 0), query.get('approval') || ''))
     if (post && route === 'users') {

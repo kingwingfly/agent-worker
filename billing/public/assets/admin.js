@@ -1,7 +1,7 @@
 import {activeSubscription, api, badge, busy, button, byId, element, empty, invoicePager, money, notice, number, subscription, table, usageExample, usd, when} from "./common.js";
 
 const base = "/admin/api";
-const views = ["overview", "users", "settings", "deposits", "account"];
+const views = ["overview", "users", "settings", "deposits", "provider", "account"];
 let currentUser = "";
 let viewVersion = 0;
 let userSearchVersion = 0;
@@ -180,6 +180,42 @@ byId("deposit-form").addEventListener("submit", event => {
     showDeposits(saved);
     notice("Deposit addresses saved.");
   });
+});
+
+const providerForm = byId("provider-form");
+let providerRevision;
+function showProvider(data) {
+  const saved = data.source === "dashboard";
+  providerRevision = data.revision;
+  providerForm.elements.base_url.value = data.base_url;
+  providerForm.elements.api_key.value = "";
+  providerForm.elements.api_key.required = !saved;
+  byId("provider-source").textContent = saved ? "Using the provider saved in this dashboard." : "Using the gateway’s Wrangler settings.";
+  byId("provider-key-hint").textContent = saved
+    ? "The key is saved. Leave this field blank to keep it, or enter a replacement. Changing the host or port requires a key."
+    : "Enter the base URL and key together to use them for the next model call. The saved key is write-only.";
+  byId("provider-wrangler").hidden = !saved;
+  byId("provider-fields").disabled = false;
+}
+providerForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = byId("provider-fields");
+  if (fields.disabled) return;
+  const version = viewVersion;
+  const reset = event.submitter === byId("provider-wrangler");
+  const payload = reset ? {use_wrangler: true} : {base_url: providerForm.elements.base_url.value.trim(), api_key: providerForm.elements.api_key.value};
+  fields.disabled = true;
+  notice();
+  try {
+    const data = await api(base + "/provider", {...payload, revision: providerRevision});
+    if (version !== viewVersion) return;
+    showProvider(data);
+    notice(reset ? "Dashboard credentials cleared. New model calls use Wrangler settings." : "Provider saved. It applies to the next model call.");
+  } catch (error) {
+    if (version === viewVersion) notice(error.message, true);
+  } finally {
+    if (version === viewVersion) fields.disabled = false;
+  }
 });
 
 plan.addEventListener("submit", event => {
@@ -462,7 +498,8 @@ byId("cleanup").addEventListener("submit", event => {
 async function navigate() {
   const version = ++viewVersion;
   const [name, id] = location.hash.slice(1).split("/");
-  const selected = name === "account" && /^\d+$/.test(id || "") ? "account" : ["users", "settings", "deposits"].includes(name) ? name : "overview";
+  const selected = name === "account" && /^\d+$/.test(id || "") ? "account" : ["users", "settings", "deposits", "provider"].includes(name) ? name : "overview";
+  providerForm.reset();
   currentUser = selected === "account" ? id : "";
   if (version > 1) {
     window.scrollTo(0, 0);
@@ -485,6 +522,11 @@ async function navigate() {
       byId("deposit-fields").disabled = true;
       const data = await api(base + "/deposits");
       if (version === viewVersion) showDeposits(data);
+    }
+    if (selected === "provider") {
+      byId("provider-fields").disabled = true;
+      const data = await api(base + "/provider");
+      if (version === viewVersion) showProvider(data);
     }
     if (selected === "account") {
       paymentPages.show([], null);

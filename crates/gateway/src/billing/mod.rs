@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use wasm_bindgen::JsValue;
 use worker::{Env, Headers, Method, RequestInit, Response, Result};
 
-use crate::platform::{error, expect_ok};
+use crate::{
+    config::ModelProvider,
+    platform::{error, expect_ok},
+};
 
 pub const PAYER_HEADER: &str = "x-billing-payer";
 pub const HELP: &str = "\n/apply — request access in private\n/account — access status, usage and private account sign-in\n/unsubscribe — stop monthly renewal\n/paysupport — account and payment support\nOperators can review saved chats and output files.";
@@ -24,6 +27,14 @@ async fn post(env: &Env, action: &str, body: Value) -> Result<Response> {
     env.service("BILLING")?
         .fetch(format!("https://billing/{action}"), Some(init))
         .await
+}
+
+pub async fn provider(env: &Env) -> Result<Option<ModelProvider>> {
+    let mut response = post(env, "provider", json!({})).await?;
+    if response.status_code() != 200 {
+        return Err(error("provider settings unavailable"));
+    }
+    response.json().await
 }
 
 pub async fn member_allowed(env: &Env, user: &str) -> Result<bool> {

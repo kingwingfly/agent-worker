@@ -17,7 +17,7 @@
     </div>
   </header>
   <nav class="tabs" aria-label="Billing console"><div class="wrap">
-    <a href="#overview" aria-current="page">Overview</a><a href="#users">Users</a><a href="#settings">Plan settings</a><a href="#deposits">Deposit addresses</a>
+    <a href="#overview" aria-current="page">Overview</a><a href="#users">Users</a><a href="#settings">Plan settings</a><a href="#deposits">Deposit addresses</a><a href="#provider">Model provider</a>
   </div></nav>
   <main class="wrap" id="main" tabindex="-1">
     <noscript><p class="notice">Enable JavaScript to use the billing console.</p></noscript>
@@ -187,6 +187,25 @@
             <div id="sol-setup"></div>
           </section>
           <button>Save deposit addresses</button>
+        </fieldset>
+      </form>
+    </section>
+    <section id="provider" hidden>
+      <div class="page-heading"><h1>Model provider</h1></div>
+      <form id="provider-form" method="post" action="/admin/api/provider" autocomplete="off">
+        <fieldset id="provider-fields" class="panel stack" disabled>
+          <p class="summary-line" id="provider-source" role="status"></p>
+          <label>Base URL (LLM_BASE_URL)
+            <input type="url" name="base_url" placeholder="https://api.example.com/v1" required maxlength="2048" spellcheck="false" autocapitalize="none">
+          </label>
+          <label>API key (LLM_API_KEY)
+            <input type="password" name="api_key" maxlength="4096" autocomplete="new-password" spellcheck="false" autocapitalize="none" aria-describedby="provider-key-hint">
+          </label>
+          <p class="hint" id="provider-key-hint"></p>
+          <div class="actions">
+            <button>Save provider</button>
+            <button type="submit" class="secondary" id="provider-wrangler" formnovalidate hidden>Use Wrangler settings</button>
+          </div>
         </fieldset>
       </form>
     </section>
