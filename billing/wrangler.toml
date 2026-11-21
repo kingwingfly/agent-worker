@@ -21,7 +21,7 @@ fallthrough = true
 # Admin → Deposit addresses works without a [vars] section. To supply deployment
 # defaults, uncomment [vars] and the address for each network you want to accept.
 # Set the corresponding ETH_RPC_URL or SOL_RPC_URL separately as a Worker secret.
-# Chat starts closed. Open access in Plan settings and approve accounts in Users.
+# Chat starts closed. Choose admission and billing separately in Plan settings.
 # [vars]
 # ETH_RECIPIENT = "your-public-ethereum-address"
 # SOL_RECIPIENT = "your-public-solana-address"

@@ -107,7 +107,7 @@ async fn take_update(body: &str, env: &Env, cfg: &Config) -> Result<()> {
         }
         return Ok(());
     };
-    if !cfg.allowed_users.admits(origin.user_id) {
+    if !cfg.billing_enabled && !cfg.allowed_users.admits(origin.user_id) {
         turn_away(cfg, &update, origin.user_id).await;
         return Ok(());
     }

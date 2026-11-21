@@ -182,7 +182,8 @@ export class BillingLedger extends DurableObject {
   }
   catalog(settings = this.book.settings(), options = this.book.paymentOptions(settings)) {
     const charging = options.mode === 'paid'
-    return { plan: { ...plan(settings), access_mode: options.mode, require_payment: charging }, chains: charging ? options.chains : [] }
+    return { plan: { ...plan(settings), admission_mode: settings.admission_mode, billing_mode: settings.billing_mode,
+      access_mode: options.mode, require_payment: charging }, chains: charging ? options.chains : [] }
   }
   async schedule(at) {
     if (at == null) return
@@ -270,16 +271,15 @@ export class BillingLedger extends DurableObject {
         const detail = book.account(body.user, now)
         book.run("DELETE FROM logins WHERE (user=? AND kind='code') OR expires_at<=?", body.user, now)
         book.run("INSERT INTO logins VALUES (?,?,'code',?)", hash, body.user, now + 600_000)
-        const approved = detail.approval_status === 'approved' && !detail.blocked
-        const metered = detail.access_mode === 'paid' && approved
-        const usage = detail.access_mode === 'closed' ? 'Chat access is closed.' : !approved ? 'Chat access requires an approved account.' : metered
-          ? `Available tokens: ${detail.available_tokens}. Weekly allowance: ${detail.remaining_weekly_tokens} of ${detail.allowance_tokens} remaining. Next refill: ${new Date(detail.next_refill).toISOString().slice(0,16)} UTC.`
+        const metered = detail.access_mode === 'paid' && detail.admitted
+        const terms = plan(book.settings())
+        const usage = detail.blocked ? 'Your account is suspended.' : detail.access_mode === 'closed' ? 'Chat access is closed.' : !detail.admitted ? 'Chat access requires an approved account.' : metered
+          ? `Available tokens: ${detail.available_tokens}.` + (detail.allowance_tokens ? ` Weekly allowance: ${detail.remaining_weekly_tokens} of ${detail.allowance_tokens} remaining. Next refill: ${new Date(detail.next_refill).toISOString().slice(0,16)} UTC.` : ' Chat uses your wallet tokens.')
           : 'Chat is free with no weekly token limit. New purchases are paused.'
         return { text: usage + ` Wallet: ${detail.wallet_tokens} tokens.`
-          + ' ' + applicationMessages[detail.approval_status]
-          + (detail.blocked ? ' Your account is suspended.' : '')
+          + (detail.admission_mode === 'whitelist' && !detail.blocked ? ' ' + applicationMessages[detail.approval_status] : '')
           + `\n\nPrivate account sign-in code (10 minutes):\n${code}`
-          + (metered && !detail.blocked ? '\n\nSend /topup with a USD amount to buy tokens.' + (detail.allowance_tokens ? ' Send /subscribe to get 5× the free weekly allowance.' : '') : '') }
+          + (metered ? '\n\nSend /topup with a USD amount to buy tokens.' + (terms.paid_weekly_tokens ? ` Send /subscribe for ${terms.paid_weekly_tokens} tokens per week at $${terms.monthly_usd}/month.` : '') : '') }
       })
     }
     // Registration survives an admission denial, including when the starter quota is zero.
@@ -320,7 +320,8 @@ export class BillingLedger extends DurableObject {
     if (get && route === 'overview') return json(book.overview(now))
     if ((get || post) && route === 'settings') {
       const settings = get ? book.settings() : this.atomic(() => book.configure(body))
-      return json({ ...settings, ...plan(settings), mode: book.paymentOptions(settings).mode })
+      const { mode } = book.paymentOptions(settings)
+      return json({ ...settings, ...plan(settings), mode, access_mode: mode })
     }
     if (get && route === 'deposits') return json(book.paymentOptions())
     if (post && route === 'deposits') return json(this.atomic(() => book.setDeposits(body)))

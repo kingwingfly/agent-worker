@@ -45,16 +45,12 @@ pub async fn payment_update(env: &Env, cfg: &Config, body: &str) -> Result<bool>
     });
     if kind == "precheck" {
         let mut answer = json!({ "pre_checkout_query_id": precheck["id"], "ok": false });
-        if cfg.allowed_users.admits(user) {
-            let mut response = post(env, "stars", payload).await?;
-            if response.status_code() == 200 {
-                answer["ok"] = true.into();
-            } else {
-                let reason = response.json::<Value>().await?;
-                answer["error_message"] = reason["error"].as_str().unwrap_or(UNAVAILABLE).into();
-            }
+        let mut response = post(env, "stars", payload).await?;
+        if response.status_code() == 200 {
+            answer["ok"] = true.into();
         } else {
-            answer["error_message"] = "This account cannot buy tokens.".into();
+            let reason = response.json::<Value>().await?;
+            answer["error_message"] = reason["error"].as_str().unwrap_or(UNAVAILABLE).into();
         }
         Bot::new(cfg).call("answerPreCheckoutQuery", answer).await?;
     } else {

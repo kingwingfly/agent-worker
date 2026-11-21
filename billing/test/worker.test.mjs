@@ -131,7 +131,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
   assert.equal((await data(await adminGet('/admin/api/deposits'))).eth_recipient,'')
   assert.equal((await data(await adminPost('/admin/api/deposits',deposit))).networks.SOL.ready,true)
   assert.equal((await data(await get('/api/pricing'))).plan.access_mode,'closed')
-  await data(await adminPost('/admin/api/settings',{access_mode:'paid'}))
+  await data(await adminPost('/admin/api/settings',{service_enabled:true,billing_mode:'paid',include_free_allowance:true}))
   assert.equal((await gateway('/access',{user})).status,403)
   const decision='/admin/api/users/'+user+'/access'
   assert.equal((await send(decision,{status:'approved'},customer)).status,403)
@@ -198,11 +198,11 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
   const order = {offer:account.plan.offer,key:crypto.randomUUID()}
   const confirmations = await Promise.all([1,2].map(() => send('/api/subscribe',order,customer).then(r=>data(r))))
   assert.deepEqual(confirmations,[{status:'active'},{status:'active'}])
-  assert.equal((await data(await get('/api/account',customer))).wallet_tokens,29_000_000)
+  assert.equal((await data(await get('/api/account',customer))).wallet_tokens,28_000_000)
   solQuote = await data(await send('/api/invoice',{chain:'SOL',usd:'10.00'},customer))
   assert.equal(solQuote.amount,'0.05')
   assert.deepEqual(await data(await send('/api/claim',{id:solQuote.id,tx:signature},customer)),{status:'paid'})
-  assert.equal((await data(await get('/api/account',customer))).wallet_tokens,39_000_000)
+  assert.equal((await data(await get('/api/account',customer))).wallet_tokens,38_000_000)
   assert.equal((await data(await adminGet('/admin/api/overview'))).sales_usd,'40.00')
 
   const paid = await data(await get('/api/account',customer))
@@ -213,7 +213,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
   assert.deepEqual(olderForAdmin.payments,older.invoices)
   assert.equal(olderForAdmin.payments_next,null)
   assert.equal(paid.tier,'subscriber')
-  assert.equal(paid.allowance_tokens,500_000)
+  assert.equal(paid.allowance_tokens,2_000_000)
   assert.equal(paid.subscriptions[0].auto_renew,true)
   assert.equal((await send('/api/subscribe',{...order,key:crypto.randomUUID()},customer)).status,409)
   assert.equal((await data(await send('/api/cancel',{id:paid.subscriptions[0].id},customer))).status,'cancelled')
@@ -306,7 +306,7 @@ test('the Durable Object alarm renews an idle subscriber once without a customer
   const headers = {cookie:login.headers.get('set-cookie').split(';')[0]}
   await data(await send('/admin/api/settings',{allow_stars_only:true,access_mode:'paid'}))
   await data(await send('/admin/api/users/'+user+'/access',{status:'approved'}))
-  await data(await send('/admin/api/users/'+user+'/adjust',{action:'airdrop',tokens:2_000_000,reason:'Fixture',key:crypto.randomUUID()}))
+  await data(await send('/admin/api/users/'+user+'/adjust',{action:'airdrop',tokens:4_000_000,reason:'Fixture',key:crypto.randomUUID()}))
   const {plan} = await data(await stub.fetch('https://ledger/api/pricing'))
   await data(await send('/api/subscribe',{offer:plan.offer,key:crypto.randomUUID()},headers))
   const {first,original} = await data(await stub.fetch('https://ledger/test/soon'))

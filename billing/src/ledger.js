@@ -1,5 +1,5 @@
 import { accessClosed, amountCents, applicationMessages, check, cost, defaults, dollars, exhausted, HOUR, integer, outputLimit, plan, settingsFrom, tokensForUsd, usageTokens, userId, units, uuid, WEEK } from './policy.js'
-import { legacyCharge, migrateWallet } from './migration.js'
+import { legacyCharge, migrateAccessSettings, migrateWallet } from './migration.js'
 import { nativeAmount, reference, validAddress } from './chain.js'
 
 const schema = [
@@ -59,7 +59,10 @@ export class Ledger {
     const migratedSettings = migrateWallet(this)
     for (const statement of schema) sql.exec(statement)
     if (migratedSettings) this.configure(migratedSettings)
-    else this.reconcileAccess()
+    else {
+      migrateAccessSettings(this)
+      this.reconcileAccess()
+    }
   }
   run(sql, ...params) { return this.sql.exec(sql, ...params) }
   all(sql, ...params) { return this.run(sql, ...params).toArray() }
@@ -72,16 +75,29 @@ export class Ledger {
   }
   configure(body) {
     const previous = this.settings()
-    const value = settingsFrom({ ...previous, ...body })
-    check(!Object.hasOwn(body, 'expected_access_mode') || previous.access_mode === body.expected_access_mode || previous.access_mode === value.access_mode,
+    const changes = { ...body }
+    // Older dashboard clients send the combined service and billing setting.
+    if (Object.hasOwn(body, 'access_mode')) {
+      check(['closed', 'free', 'paid'].includes(body.access_mode), 'Choose closed, free or paid access.')
+      changes.service_enabled ??= body.access_mode !== 'closed'
+      if (body.access_mode !== 'closed') changes.billing_mode ??= body.access_mode
+    }
+    const value = settingsFrom({ ...previous, ...changes })
+    const mode = value.service_enabled ? value.billing_mode : 'closed'
+    const previousMode = previous.service_enabled ? previous.billing_mode : 'closed'
+    check(!Object.hasOwn(body, 'expected_access_mode') || previousMode === body.expected_access_mode || previousMode === mode,
       'Another administrator changed chat access. Refresh Plan settings before changing it again.', 409)
+    for (const key of ['service_enabled','admission_mode','billing_mode']) {
+      check(!Object.hasOwn(body, 'expected_' + key) || previous[key] === body['expected_' + key] || (Object.hasOwn(changes, key) && previous[key] === value[key]),
+        'Another administrator changed service access. Refresh Plan settings before saving.', 409)
+    }
     const options = this.paymentOptions(value)
     // Opening is an operator action. Saving an address or a price never opens a closed service.
-    check(value.access_mode !== 'paid' || previous.access_mode === 'paid' || options.mode === 'paid',
+    check(mode !== 'paid' || previousMode === 'paid' || options.mode === 'paid',
       'Configure a deposit address and its mainnet RPC, or enable Stars-only billing, before opening paid access.', 409)
     this.run('INSERT OR REPLACE INTO settings VALUES (1,?)', JSON.stringify(value))
     this.reconcileAccess(value, options)
-    return { ...value, access_mode: options.mode }
+    return this.settings()
   }
   paymentOptions(settings = this.settings()) {
     const data = { networks: {}, chains: [] }
@@ -97,17 +113,20 @@ export class Ledger {
       data.networks[chain] = { ready, rpc_configured: rpc, overridden: saved.has(chain), default_address: fallback }
       if (ready) data.chains.push(chain)
     }
-    data.mode = 'closed'
-    if (settings.access_mode === 'free') data.mode = 'free'
-    if (settings.access_mode === 'paid' && (data.chains.length || settings.allow_stars_only)) data.mode = 'paid'
+    data.admission_mode = settings.admission_mode
+    data.mode = settings.service_enabled ? settings.billing_mode : 'closed'
+    if (data.mode === 'paid' && !data.chains.length && !settings.allow_stars_only) data.mode = 'closed'
     return data
   }
   reconcileAccess(settings = this.settings(), options = this.paymentOptions(settings)) {
     // Losing the last payment method closes the service until the operator explicitly reopens it.
-    if (options.mode !== settings.access_mode) {
-      this.run('UPDATE settings SET body=? WHERE id=1', JSON.stringify({ ...settings, access_mode: options.mode }))
+    if (options.mode === 'closed' && settings.service_enabled) {
+      this.run('UPDATE settings SET body=? WHERE id=1', JSON.stringify({ ...settings, service_enabled: false }))
     }
     if (options.mode !== 'paid') this.run('UPDATE memberships SET renew=0 WHERE renew=1')
+    else if (settings.admission_mode === 'whitelist') {
+      this.run("UPDATE memberships SET renew=0 WHERE renew=1 AND user NOT IN (SELECT user FROM chat_access WHERE status='approved')")
+    }
     return options
   }
   setDeposits(body) {
@@ -137,6 +156,9 @@ export class Ledger {
   approval(id) {
     return this.one('SELECT status FROM chat_access WHERE user=?', id)?.status ?? 'none'
   }
+  admitted(account, admission, approval) {
+    return !account.blocked && (admission === 'open' || (approval ?? this.approval(account.id)) === 'approved')
+  }
   identify(id, profile) {
     if (!profile) return
     const name = String(profile.name ?? '').trim().slice(0,128), username = String(profile.username ?? '').trim().slice(0,64)
@@ -146,6 +168,11 @@ export class Ledger {
   apply(id, note, now) {
     check(!this.enroll(id, now).blocked, 'This account is suspended.', 403)
     check(typeof note === 'string' && note.length <= 500, 'Keep the application note within 500 characters.')
+    const settings = this.settings()
+    if (settings.admission_mode === 'open') {
+      const message = settings.service_enabled ? 'Admission is open to everyone.' : 'Chat is closed. Everyone will be eligible when it opens.'
+      return { status: 'open', text: message + ' No application is needed.' }
+    }
     this.run(`INSERT INTO chat_access(user,status,note,applied_at) VALUES (?,'pending',?,?)
       ON CONFLICT(user) DO UPDATE SET status='pending',note=excluded.note,applied_at=excluded.applied_at
       WHERE chat_access.status='none'`, id, note.trim(), now)
@@ -163,14 +190,16 @@ export class Ledger {
     if (current === status) return { status }
     check(!expected || expected === current, 'Another administrator updated this account. Refresh the list.', 409)
     this.run('INSERT INTO chat_access(user,status) VALUES (?,?) ON CONFLICT(user) DO UPDATE SET status=excluded.status', id, status)
-    if (status !== 'approved') this.run('UPDATE memberships SET renew=0 WHERE user=? AND renew=1', id)
+    if (status !== 'approved' && this.settings().admission_mode === 'whitelist') this.run('UPDATE memberships SET renew=0 WHERE user=? AND renew=1', id)
     return { status }
   }
   checkMember(id, options = this.paymentOptions()) {
-    check(options.mode !== 'closed', accessClosed, 403)
+    check(options.mode !== 'closed', options.admission_mode === 'whitelist' ? accessClosed + ' Send /apply in private to request approval.' : accessClosed, 403)
     check(!this.user(id).blocked, 'This account is suspended. Send /paysupport in private for help.', 403)
-    const status = this.approval(id)
-    check(status === 'approved', applicationMessages[status], 403)
+    if (options.admission_mode === 'whitelist') {
+      const status = this.approval(id)
+      check(status === 'approved', applicationMessages[status], 403)
+    }
   }
   // Older, separately purchased passes finish with their original refill calendar.
   legacyPasses(user, now) {
@@ -183,7 +212,7 @@ export class Ledger {
     this.releaseStale(member.user, now)
     const settings = this.settings(), account = this.user(member.user)
     const next = monthsAfter(member.ends_at, 1, new Date(member.starts_at).getUTCDate())
-    if (this.paymentOptions(settings).mode !== 'paid' || this.approval(member.user) !== 'approved' || !settings.free_weekly_tokens || account.blocked || account.wallet_tokens < member.price || next <= now) {
+    if (this.paymentOptions(settings).mode !== 'paid' || !this.admitted(account, settings.admission_mode) || !settings.free_weekly_tokens || account.wallet_tokens < member.price || next <= now) {
       this.run('UPDATE memberships SET renew=0 WHERE id=?', member.id)
       return
     }
@@ -207,7 +236,8 @@ export class Ledger {
   weekly(user, now) {
     const member = this.currentMembership(user, now), account = this.user(user)
     const window = Math.max(0, Math.floor((now - account.created_at) / WEEK))
-    const limit = this.settings().free_weekly_tokens * (member ? 5 : 1)
+    const settings = this.settings()
+    const limit = settings.free_weekly_tokens * (member ? settings.subscription_multiplier : Number(settings.include_free_allowance))
     const used = this.one('SELECT used FROM weekly_usage WHERE user=? AND window=?', user, window)?.used ?? 0
     return { member, window, limit, remaining: Math.max(0, limit - used), next: account.created_at + (window + 1) * WEEK }
   }
@@ -405,7 +435,7 @@ export class Ledger {
       check(terms.free_weekly_tokens > 0, 'Subscriptions are unavailable while the weekly allowance is zero.', 409)
       const id = crypto.randomUUID()
       this.run('INSERT OR REPLACE INTO plan_quotes VALUES (?,?,?,?)', id, user, terms.offer, now + 600_000)
-      return { text: `Subscribe for ${terms.plan_price_tokens} wallet tokens ($${terms.monthly_usd}) every month. Your weekly allowance becomes ${terms.paid_weekly_tokens} tokens (5× free). Renewal uses your wallet. Cancel with /unsubscribe.\nTo confirm within 10 minutes, send /subscribe ${id}` }
+      return { text: `Subscribe for ${terms.plan_price_tokens} wallet tokens ($${terms.monthly_usd}) every month. You receive ${terms.paid_weekly_tokens} tokens per week (${terms.subscription_multiplier}× the base allowance). Four weekly allowances cost $${terms.four_week_value_usd} at wallet rates. Renewal uses your wallet. Cancel with /unsubscribe.\nTo confirm within 10 minutes, send /subscribe ${id}` }
     }
     uuid(key)
     const quote = this.one('SELECT offer FROM memberships WHERE id=? AND user=?', key, user)
@@ -478,10 +508,11 @@ export class Ledger {
       this.addWallet(id, amount)
     } else if (action === 'grant') {
       const months = integer(body.months, 1, 12, 'subscription months')
-      check(this.settings().free_weekly_tokens > 0, 'Set a free weekly allowance before granting the plan.', 409)
+      const weekly = plan(this.settings()).paid_weekly_tokens
+      check(weekly > 0, 'Set a weekly base allowance before granting the plan.', 409)
       check(!this.currentMembership(id, now), 'This user already has an active subscription.', 409)
       this.run(`INSERT INTO memberships (id,user,source,starts_at,ends_at,price,usd_cents,weekly_at_start)
-        VALUES (?,?,'Admin',?,?,0,0,?)`, key, id, now, monthsAfter(now, months), this.settings().free_weekly_tokens * 5)
+        VALUES (?,?,'Admin',?,?,0,0,?)`, key, id, now, monthsAfter(now, months), weekly)
     } else if (action === 'revoke') {
       const sub = uuid(body.subscription)
       const member = this.one('SELECT id FROM memberships WHERE id=? AND user=?', sub, id)
@@ -521,14 +552,16 @@ export class Ledger {
     const week = this.weekly(id, now), u = this.user(id), approval = this.approval(id)
     const legacy = this.legacyPasses(id, now).reduce((sum,p) => sum + p.remaining, 0)
     let available = 0
-    if (approval === 'approved' && !u.blocked) {
+    const admitted = this.admitted(u, options.admission_mode, approval)
+    if (admitted) {
       if (options.mode === 'free') available = null
       if (options.mode === 'paid' && u.wallet_tokens >= 0) available = Math.min(Number.MAX_SAFE_INTEGER, u.wallet_tokens + week.remaining + legacy)
     }
     return {
-      id, access_mode: options.mode, approval_status: approval, blocked: Boolean(u.blocked), created_at: u.created_at, wallet_tokens: u.wallet_tokens,
-      tier: week.member ? 'subscriber' : 'free', allowance_tokens: week.limit, remaining_weekly_tokens: week.remaining,
-      next_refill: week.next, available_tokens: available,
+      id, access_mode: options.mode, admission_mode: options.admission_mode, admitted, approval_status: approval, blocked: Boolean(u.blocked), created_at: u.created_at, wallet_tokens: u.wallet_tokens,
+      tier: week.member ? 'subscriber' : options.mode === 'paid' && !week.limit ? 'wallet' : 'free',
+      allowance_tokens: week.limit, remaining_weekly_tokens: week.remaining,
+      next_refill: week.limit ? week.next : null, available_tokens: available,
       subscriptions: this.subscriptions(id, now, week)
     }
   }
@@ -536,7 +569,8 @@ export class Ledger {
     const cursor = after ? this.order(after, id) : null
     const rows = this.all(`${orders} WHERE i.user=? AND (i.created_at,i.id)<(?,?)
       ORDER BY i.created_at DESC,i.id DESC LIMIT 51`, id, cursor?.created_at ?? Number.MAX_SAFE_INTEGER, cursor?.id ?? '')
-    return { invoices: rows.slice(0,50).map(row => this.showOrder(row, now, options)), invoices_next: rows.length > 50 ? rows[49].id : null }
+    const admitted = this.admitted(this.user(id), options.admission_mode)
+    return { invoices: rows.slice(0,50).map(row => this.showOrder(row, now, options, admitted)), invoices_next: rows.length > 50 ? rows[49].id : null }
   }
   detail(id, now, after) {
     const page = this.payments(id, now, after)
@@ -547,12 +581,12 @@ export class Ledger {
       adjustments: this.all('SELECT action,reason,tokens,created_at FROM adjustments WHERE user=? ORDER BY created_at DESC LIMIT 50', id)
     }
   }
-  showOrder(row, now, options = this.paymentOptions()) {
+  showOrder(row, now, options = this.paymentOptions(), admitted = this.admitted(this.user(row.user), options.admission_mode)) {
     const { id, chain, amount, recipient, reference, weekly, weeks, created_at, expires_at, status } = row
     const current = options[chain.toLowerCase() + '_recipient']
     const receiving = options.chains.includes(chain) && (chain === 'ETH' ? recipient.toLowerCase() === current.toLowerCase() : recipient === current)
     return { id, chain, amount, recipient, reference, weekly_tokens: weekly, weeks, created_at, expires_at,
-      accepts_payment: options.mode === 'paid' && (chain === 'XTR' || receiving),
+      accepts_payment: admitted && options.mode === 'paid' && (chain === 'XTR' || receiving),
       product: row.tokens == null ? 'legacy_plan' : 'tokens', usd: row.usd_cents == null ? null : dollars(row.usd_cents),
       tokens: row.tokens, rate_usd: row.rate,
       tx: row.tx ?? row.submitted_tx ?? null, note: row.claim_error ?? null,
@@ -564,7 +598,7 @@ export class Ledger {
     check(approval === '' || approval === 'approved', 'Choose a valid account filter.')
     const rows = this.all(`SELECT u.*,coalesce(a.status,'none') AS approval_status FROM users u LEFT JOIN chat_access a ON a.user=u.id
       WHERE u.id LIKE ? AND (?='' OR a.status=?) ORDER BY u.created_at DESC,u.id LIMIT 51 OFFSET ?`, q + '%', approval, approval, offset)
-    return { more: rows.length > 50, users: rows.slice(0,50).map(row => ({
+    return { admission_mode: this.settings().admission_mode, more: rows.length > 50, users: rows.slice(0,50).map(row => ({
       id: row.id, created_at: row.created_at, blocked: Boolean(row.blocked), approval_status: row.approval_status, wallet_tokens: row.wallet_tokens
     })) }
   }

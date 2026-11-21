@@ -28,7 +28,7 @@ Telegram ──webhook──▶ Worker
 
 ## Optional paid service
 
-With the optional billing Worker enabled, chat starts closed. Users send `/apply` in Telegram or apply from the signed-in checkout. Admins review applications, manage the whitelist and explicitly open paid or free chat. Paid accounts buy tokens by dollar amount through ETH, SOL or Telegram Stars, then spend them on chat or a monthly subscription with five times the free weekly allowance. The Cloudflare Access-protected dashboard manages prices, optional deposit addresses, quotas, subscriptions, chat history and output files. The gateway ships with `BILLING_ENABLED = "false"`. [Access setup and payment guide](billing/README.md)
+With the optional billing Worker enabled, chat starts closed. Admins independently choose admission for everyone or for a Telegram whitelist, and free or paid chat. Whitelist applicants can send `/apply`. Users can fund wallets with ETH, SOL or Telegram Stars and spend tokens directly or on a subscription. A free weekly tier is optional. The default $2 monthly subscription grants 2 million tokens per week and the admin can adjust its multiplier. The Cloudflare Access-protected dashboard also manages deposit addresses, chat history and files. Deployers enable the optional layer with `BILLING_ENABLED`. [Billing setup and dashboard](billing/README.md)
 
 ## How a message is handled
 
@@ -166,7 +166,7 @@ With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in fr
      -d 'allowed_updates=["message","callback_query","guest_message","stopped_message_generation"]'
    ```
    Telegram sends only the kinds of update named here. A webhook registered before the last two existed has to be registered again, or the bot never hears a guest summons or a press on a draft's Stop button. The answer does not say which kinds are in force: for an address and secret it already has, it is "Webhook is already set" whether or not the list changed. `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"` shows them under `allowed_updates`. If `curl` ends with `URL rejected` after printing the answer, a space got in behind one of the backslashes when the command was pasted, and whatever followed it was not sent.
-5. Message the bot in a private chat. If you are not on the allow-list it replies with your user id; add it to `ALLOWED_TG_USERS` and deploy again. In a group it says nothing to a message of someone the list leaves out: there it may be handed every message, and would answer each of them in front of everybody.
+5. Message the bot in a private chat. With billing disabled, if you are not on the allow-list it replies with your user id; add it to `ALLOWED_TG_USERS` and deploy again. In a group it says nothing to a message of someone the list leaves out: there it may be handed every message, and would answer each of them in front of everybody.
 6. To let the bot be summoned in chats it is not a member of, open its settings in @BotFather and switch on Guest Mode. Nothing has to be configured here for it; see "As a guest in other chats".
 
 ### The LLM gateway
@@ -286,7 +286,7 @@ To try a change without building the image, install Chromium or Chrome and Pytho
 | `LLM_BASE_URL` | required | Gateway base URL, without `/v1` |
 | `LLM_AUTH_STYLE` | `bearer` | `bearer` or `x-api-key` |
 | `MODEL`, `SMALL_MODEL` | CLI default | Model ids as the gateway names them |
-| `ALLOWED_TG_USERS` | nobody | Comma separated user ids, or `*` |
+| `ALLOWED_TG_USERS` | nobody | Admission with billing disabled. Comma-separated user IDs or `*`. The billing dashboard controls admission when enabled |
 | `IDLE_TTL_SECS` | 120 | How long a container stays warm after answering |
 | `APPROVAL_TIMEOUT_SECS` | 600 | Unanswered prompts are denied after this |
 | `TURN_TIMEOUT_SECS` | 1800 | A turn is interrupted after this |

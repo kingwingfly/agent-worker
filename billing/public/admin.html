@@ -125,13 +125,18 @@
       <form id="plan" class="stack">
         <fieldset id="plan-fields" disabled>
           <section class="panel stack">
-            <h2>Usage pricing</h2>
-            <div><label for="access-mode">Chat access</label><select id="access-mode" name="access_mode" required>
-              <option value="closed">Closed</option><option value="paid">Open paid access</option><option value="free">Open free access</option>
-            </select></div>
+            <h2>Service access</h2>
+            <label class="check"><input type="checkbox" name="service_enabled"><span>Open the service</span></label>
+            <div class="fields">
+              <label>Who can use the service <select name="admission_mode"><option value="open">Everyone</option><option value="whitelist">Whitelist only</option></select></label>
+              <label>Billing <select name="billing_mode"><option value="free">Free chat</option><option value="paid">Paid (wallet or subscription)</option></select></label>
+            </div>
             <label class="check"><input name="allow_stars_only" type="checkbox"><span>Allow Stars-only billing when neither crypto network is configured</span></label>
             <p class="summary-line" id="plan-mode" role="status"></p>
             <p class="hint">Closing access or switching to free chat stops automatic renewals. Each membership keeps the rest of its paid term.</p>
+          </section>
+          <section class="panel stack">
+            <h2>Usage pricing</h2>
             <div class="fields">
               <label>USD per million input tokens <input required type="number" inputmode="decimal" min="0.01" max="10000" step="0.000001" name="input_usd"></label>
               <label>USD per million output tokens <input required type="number" inputmode="decimal" min="0.01" max="10000" step="0.000001" name="output_usd"></label>
@@ -142,9 +147,11 @@
           <section class="panel stack">
             <h2>Weekly allowance &amp; membership</h2>
             <div class="fields">
-              <label>Free tokens per week <input required type="number" min="0" max="1000000000000" step="1" name="free_weekly_tokens"></label>
+              <label>Base tokens per week <input required type="number" min="0" max="1000000000000" step="1" name="free_weekly_tokens"></label>
+              <label>Subscriber multiplier (× base) <input required type="number" min="1" max="1000" step="1" name="subscription_multiplier"></label>
               <label>Monthly price (USD) <input required type="number" inputmode="decimal" min="0.01" max="10000" step="0.01" name="monthly_usd"></label>
             </div>
+            <label class="check"><input type="checkbox" name="include_free_allowance"><span>Give non-subscribers the base allowance every week in paid mode</span></label>
             <p class="summary-line" id="saved-price"></p>
           </section>
           <details class="panel">

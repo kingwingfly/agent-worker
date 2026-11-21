@@ -1,5 +1,21 @@
 import { ceilDiv, defaults } from './policy.js'
 
+// The original plan had a fixed 5× multiplier and combined the service switch and billing mode.
+export function migrateAccessSettings(book) {
+  const row = book.one('SELECT body FROM settings WHERE id=1')
+  if (!row) return
+  const old = JSON.parse(row.body)
+  if (Object.hasOwn(old, 'service_enabled')) return
+  const { access_mode, ...saved } = old
+  const stock = old.free_weekly_tokens === 100_000 && Number(old.monthly_usd) === 1
+    && Number(old.input_usd) === 1 && Number(old.output_usd) === 2
+  const settings = { ...defaults, ...saved, service_enabled: ['paid', 'free'].includes(access_mode),
+    billing_mode: access_mode === 'free' ? 'free' : 'paid', admission_mode: 'whitelist',
+    monthly_usd: stock ? defaults.monthly_usd : saved.monthly_usd ?? defaults.monthly_usd,
+    subscription_multiplier: stock ? defaults.subscription_multiplier : 5 }
+  book.run('UPDATE settings SET body=? WHERE id=1', JSON.stringify(settings))
+}
+
 // The previous ledger stored balances in millionths of a credit. The calling Durable Object
 // wraps schema creation and this conversion in the same SQLite transaction.
 export function migrateWallet(book) {

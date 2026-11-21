@@ -23,7 +23,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
     modules:[{type:'ESModule',path:build+'index.js'},{type:'CompiledWasm',path:build+'index_bg.wasm'}],
     durableObjects:{SESSION:{className:'SessionDO',useSQLite:true}},r2Buckets:{STATE:'gateway-state'},
     serviceBindings:enabled?{BILLING:{name:'merchant',entrypoint:'GatewayBilling'}}:{},outboundService:'upstreams',
-    bindings:{BILLING_ENABLED:String(enabled),ALLOWED_TG_USERS:'*',PUBLIC_ORIGIN:'https://agent.test',LLM_BASE_URL:'https://model.test',
+    bindings:{BILLING_ENABLED:String(enabled),ALLOWED_TG_USERS:enabled?'999':'*',PUBLIC_ORIGIN:'https://agent.test',LLM_BASE_URL:'https://model.test',
       MODEL:'large',SMALL_MODEL:'small',LLM_API_KEY:'test-model-key',TELEGRAM_API_BASE:'https://tg.test',TELEGRAM_BOT_TOKEN:'test-bot',
       TELEGRAM_WEBHOOK_SECRET:'test-webhook',SESSION_TOKEN_SECRET:secret,DEV_RUNNER_URL:'https://runner.test',DEV_MCP_URL:'https://mcp.test'}
   })
@@ -92,7 +92,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   assert.match(sent.at(-1).body.text,/waiting for admin review/)
   const queue=await (await mf.dispatchFetch('https://bill.test/admin/api/applications')).json()
   assert.deepEqual([queue.applications[0].user,queue.applications[0].username,queue.applications[0].note],[String(person),'ada_test','Please approve my research account'])
-  const change=await mf.dispatchFetch('https://bill.test/admin/api/settings',post({access_mode:'paid',allow_stars_only:true,free_weekly_tokens:16}))
+  const change=await mf.dispatchFetch('https://bill.test/admin/api/settings',post({service_enabled:true,billing_mode:'paid',allow_stars_only:true,include_free_allowance:true,free_weekly_tokens:16}))
   assert.equal(change.status,200)
   const beforeGroup=sent.length
   await webhook(paid,message('hello',group))
@@ -152,10 +152,10 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   await webhook(paid,message(confirmation))
   await webhook(paid,message(confirmation))
   const detail=await readAccount()
-  assert.equal(detail.wallet_tokens,2_250_000)
+  assert.equal(detail.wallet_tokens,1_250_000)
   assert.equal(detail.subscriptions.length,1)
-  assert.equal(detail.available_tokens,2_250_000 + 80 - 16)
-  assert.equal(detail.allowance_tokens,80)
+  assert.equal(detail.available_tokens,detail.wallet_tokens + detail.allowance_tokens - 16)
+  assert.equal(detail.allowance_tokens,320)
   assert.equal((await ask(paid)).status,200)
   await webhook(paid,message('/unsubscribe'))
   assert.equal((await readAccount()).subscriptions[0].auto_renew,false)
@@ -195,6 +195,22 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   assert.equal(models.length,unconfigured+1)
   assert.equal((await tool('/mcp')).status,403)
   assert.deepEqual(tools,['/mcp','/file'])
+
+  await mf.dispatchFetch('https://bill.test/admin/api/settings',post({admission_mode:'open'}))
+  assert.equal((await ask(paid)).status,200)
+  assert.equal((await tool('/file')).status,200)
+  const newcomer = person + 1
+  const privateUpdate = text => ({message:{message_id:15,chat:{id:newcomer,type:'private'},from:{id:newcomer},text}})
+  await webhook(paid,privateUpdate('/apply'))
+  assert.match(sent.at(-1).body.text,/No application is needed/)
+  await mf.dispatchFetch('https://bill.test/admin/api/settings',post({billing_mode:'paid',allow_stars_only:true,include_free_allowance:false}))
+  await webhook(paid,privateUpdate('hello'))
+  assert.match(sent.at(-1).body.text,/topup/)
+  await webhook(paid,privateUpdate('/topup 1'))
+  assert.equal(sent.at(-1).method,'sendInvoice')
+  const newInvoice=sent.at(-1).body
+  await webhook(paid,{pre_checkout_query:{id:'open-precheck',from:{id:newcomer},invoice_payload:newInvoice.payload,currency:'XTR',total_amount:newInvoice.prices[0].amount}})
+  assert.equal(sent.at(-1).body.ok,true)
 
   // With no billing binding, the original proxy never issues a pre-count or reduces max_tokens.
   const before=models.length

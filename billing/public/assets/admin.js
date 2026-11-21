@@ -46,13 +46,13 @@ async function listUsers(more = false) {
     byId("more-users").hidden = true;
   }
   const params = new URLSearchParams({q: search, offset: userRows.length, approval: byId("user-search").elements.approval.value});
-  const {users, more: hasMore} = await api(base + "/users?" + params);
+  const {users, more: hasMore, admission_mode} = await api(base + "/users?" + params);
   if (request !== userSearchVersion || byId("users").hidden) return;
   userRows.push(...users);
   const rows = userRows.map(user => {
     const link = element("a", user.id, "mono");
     link.href = "#account/" + encodeURIComponent(user.id);
-    return [link, user.blocked ? badge("Suspended", "alert") : badge(approvalLabel[user.approval_status], user.approval_status === "approved" ? "good" : ""), number(user.wallet_tokens), when(user.created_at)];
+    return [link, userAccessBadge(user, admission_mode), number(user.wallet_tokens), when(user.created_at)];
   });
   byId("user-list").replaceChildren(rows.length
     ? table(["Telegram ID", "Access", "Wallet tokens", "Joined"], rows)
@@ -92,11 +92,16 @@ byId("next-applications").addEventListener("click", e => busy(e.currentTarget, (
 
 const plan = byId("plan");
 const settingFields = [...plan.querySelectorAll("[name]")];
-const modeText = {
-  paid: "Paid access is open to whitelisted accounts. Chat uses the weekly allowance, then the wallet.",
-  free: "Free access is open to whitelisted accounts. New purchases are paused.",
-  closed: "Access is closed. In Plan settings, select paid or free access and save to open chat."
-};
+function userAccessBadge(user, admission) {
+  if (user.blocked) return badge("Suspended", "alert");
+  return admission === "open" ? badge("Open admission", "good") : badge(approvalLabel[user.approval_status], user.approval_status === "approved" ? "good" : "");
+}
+function modeText(data) {
+  if (data.mode === "closed") return "Chat and new purchases are closed.";
+  const who = data.admission_mode === "open" ? "Everyone" : "Whitelisted accounts";
+  return data.mode === "free" ? who + " can chat for free. New purchases are paused."
+    : who + " can use wallet tokens or a subscription.";
+}
 async function settings(version) {
   const data = await api(base + "/settings");
   if (version !== viewVersion) return;
@@ -110,16 +115,25 @@ function showSettings(data) {
     else input.value = data[input.name] ?? "";
     input.dataset.saved = input.type === "checkbox" ? String(input.checked) : input.value;
   }
-  byId("plan-mode").textContent = modeText[data.mode];
+  byId("plan-mode").textContent = modeText(data);
   byId("saved-example").textContent = usageExample(data);
-  byId("saved-price").textContent = data.free_weekly_tokens > 0
-    ? `The saved subscriber allowance is ${number(data.paid_weekly_tokens)} tokens per week (5× free). Renewal costs ${number(data.plan_price_tokens)} wallet tokens per month (${usd(data.monthly_usd)}).`
-    : "Set a positive free weekly allowance to offer monthly memberships.";
+  previewPlan();
 }
+
+function previewPlan() {
+  const fields = plan.elements;
+  const weekly = fields.free_weekly_tokens.valueAsNumber * fields.subscription_multiplier.valueAsNumber;
+  const rate = fields.input_usd.valueAsNumber;
+  const price = fields.monthly_usd.valueAsNumber;
+  byId("saved-price").textContent = [weekly, rate, price].every(Number.isFinite) && weekly > 0 && rate > 0 && price > 0
+    ? `${usd(price)} per month buys ${number(weekly)} tokens per week. Four weekly allowances cost ${usd(weekly * 4 * rate / 1_000_000)} at wallet rates.`
+    : "Enter a positive base allowance, multiplier and price to offer monthly subscriptions.";
+}
+plan.addEventListener("input", previewPlan);
 
 function showDeposits(data) {
   const form = byId("deposit-form");
-  byId("deposit-mode").textContent = modeText[data.mode];
+  byId("deposit-mode").textContent = modeText(data);
   for (const chain of ["ETH", "SOL"]) {
     const prefix = chain.toLowerCase();
     const field = form.elements[prefix + "_recipient"];
@@ -173,12 +187,18 @@ plan.addEventListener("submit", event => {
   const payload = {};
   for (const input of settingFields) {
     if ((input.type === "checkbox" ? String(input.checked) : input.value) === input.dataset.saved) continue;
-    if (input.name === "access_mode") payload.expected_access_mode = input.dataset.saved;
     if (input.type === "checkbox") payload[input.name] = input.checked;
     else if (input.name === "monthly_usd") payload[input.name] = input.valueAsNumber.toFixed(2);
     else if (["input_usd", "output_usd"].includes(input.name)) payload[input.name] = input.valueAsNumber.toFixed(6);
     else if (input.type === "number") payload[input.name] = input.valueAsNumber;
     else payload[input.name] = input.value.trim();
+  }
+  const accessFields = ["service_enabled", "admission_mode", "billing_mode"];
+  if (accessFields.some(key => Object.hasOwn(payload, key))) {
+    for (const key of accessFields) {
+      const input = plan.elements[key];
+      payload["expected_" + key] = input.type === "checkbox" ? input.dataset.saved === "true" : input.dataset.saved;
+    }
   }
   const version = viewVersion;
   busy(event.submitter, async () => {
@@ -217,14 +237,15 @@ async function loadAccount(id, page = paymentPages.cursors) {
   paymentPages.show(page, data.payments_next);
   account = data;
   byId("account-title").textContent = "User " + data.id;
-  byId("account-state").replaceChildren(data.blocked ? badge("Suspended", "alert") : badge(approvalLabel[data.approval_status], data.approval_status === "approved" ? "good" : ""));
+  byId("account-state").replaceChildren(userAccessBadge(data, data.admission_mode));
   const metered = data.access_mode === "paid", closed = data.access_mode === "closed";
-  byId("available").textContent = data.blocked ? "Blocked" : closed ? "Closed" : data.approval_status !== "approved" ? "Approval required" : metered ? number(data.available_tokens) : "Unlimited";
+  byId("available").textContent = data.blocked ? "Blocked" : closed ? "Closed" : !data.admitted ? "Approval required" : metered ? number(data.available_tokens) : "Unlimited";
   byId("wallet-tokens").textContent = number(data.wallet_tokens);
   byId("weekly-left").textContent = closed ? "Paused" : metered ? number(data.remaining_weekly_tokens) : "Unlimited";
   const tier = data.tier === "subscriber" ? "Subscriber" : "Free";
   const next = data.next_refill ? " · Next refill " + when(data.next_refill) : "";
-  byId("user-allowance").textContent = closed ? modeText.closed : metered ? `${tier} · ${number(data.allowance_tokens)} tokens per week${next}` : "Free chat. Wallet tokens are saved.";
+  byId("user-allowance").textContent = closed ? "Chat and purchases are closed." : !metered ? "Free chat. Wallet tokens are saved."
+    : data.tier === "wallet" ? "Chat uses wallet tokens." : `${tier} · ${number(data.allowance_tokens)} tokens per week${next}`;
   byId("account-tokens").textContent = number(data.billable_tokens);
   byId("account-cost").textContent = money(data.cost_usd);
   byId("joined").textContent = "Joined " + when(data.created_at);

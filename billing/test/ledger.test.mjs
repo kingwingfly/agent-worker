@@ -20,7 +20,7 @@ function database(t) {
 const ethDeployment = {ETH_RECIPIENT:'0x'+'ab'.repeat(20),ETH_RPC_URL:'https://rpc.test'}
 function setup(t, settings = {}, env = ethDeployment) {
   const book = new Ledger(database(t), env)
-  book.configure({ ...defaults, access_mode:'paid', free_weekly_tokens: 100, ...settings })
+  book.configure({ access_mode:'paid', free_weekly_tokens:100, include_free_allowance:true, subscription_multiplier:5, monthly_usd:'1.00', ...settings })
   book.enroll(user, now)
   book.reviewAccess(user,'approved')
   return book
@@ -32,6 +32,99 @@ const buyPlan = (book, at = now) => {
   book.subscribe(user, key, plan(book.settings()).offer, at)
   return key
 }
+test('admission and billing can be combined independently; suspension overrides every combination', t => {
+  for (const admission_mode of ['open','whitelist']) {
+    for (const billing_mode of ['free','paid']) {
+      const book = new Ledger(database(t), ethDeployment)
+      book.enroll(user, now)
+      book.configure({admission_mode,billing_mode})
+      assert.throws(()=>book.access(user, now), status(403))
+      book.configure({service_enabled:true})
+      const application = book.apply(user,'',now)
+      assert.equal(application.status, admission_mode === 'open' ? 'open' : 'pending')
+      if (admission_mode === 'whitelist') {
+        assert.throws(()=>book.access(user,now), status(403))
+        assert.throws(()=>book.invoice(user,'XTR',now,'1'), status(403))
+        book.reviewAccess(user,'approved')
+      } else {
+        assert.equal(book.approval(user),'none')
+        assert.equal(book.applications(0).applications.length,0)
+      }
+      assert.equal(book.account(user,now).admitted,true)
+      if (billing_mode === 'free') {
+        assert.equal(book.account(user,now).available_tokens,null)
+        assert.deepEqual(book.reserve({user,id:crypto.randomUUID()},now),{max_output:null})
+        assert.throws(()=>book.invoice(user,'XTR',now,'1'), status(409))
+      } else {
+        assert.equal(book.account(user,now).available_tokens,0)
+        assert.throws(()=>book.reserve({user,id:crypto.randomUUID()},now), status(402))
+        const invoice = book.invoice(user,'XTR',now,'2')
+        book.pay(invoice.id,user,'funding',now)
+        assert.deepEqual(book.access(user,now),{ok:true})
+        buyPlan(book)
+        assert.equal(book.user(user).wallet_tokens,0)
+        assert.equal(book.account(user,now).available_tokens,2_000_000)
+        assert.deepEqual(book.access(user,now),{ok:true})
+      }
+      book.adjust(user,{action:'block',blocked:true,key:crypto.randomUUID()},now)
+      assert.equal(book.account(user,now).admitted,false)
+      assert.throws(()=>book.access(user,now),status(403))
+      assert.throws(()=>book.invoice(user,'XTR',now,'1'),status(403))
+    }
+  }
+})
+test('the optional free tier and multiplier share weekly usage; offer changes require fresh consent', t => {
+  const book = new Ledger(database(t),ethDeployment)
+  const original = plan(book.settings())
+  assert.deepEqual([original.monthly_usd,original.subscription_multiplier,original.four_week_value_usd],['2.00',20,'8.00'])
+  book.configure({service_enabled:true, admission_mode:'open', free_weekly_tokens:100})
+  book.enroll(user,now)
+  assert.throws(()=>book.access(user,now),status(402))
+  book.configure({include_free_allowance:true})
+  const call=crypto.randomUUID()
+  book.reserve({user,id:call,input:20,output:5},now)
+  book.settle({id:call,usage:usage(20,5)},now)
+  assert.equal(book.account(user,now).available_tokens,70)
+  book.configure({include_free_allowance:false})
+  assert.throws(()=>book.access(user,now),status(402))
+  const stale=plan(book.settings())
+  book.configure({subscription_multiplier:12})
+  gift(book,stale.plan_price_tokens*2)
+  assert.throws(()=>book.subscribe(user,crypto.randomUUID(),stale.offer,now),status(409))
+  buyPlan(book)
+  assert.equal(book.account(user,now).remaining_weekly_tokens,1170)
+  book.reviewAccess(user,'revoked')
+  const end=Date.UTC(2027,1,28,12)
+  book.renewDue(end)
+  assert.equal(book.account(user,end).subscriptions[0].periods_paid,2)
+  book.configure({admission_mode:'whitelist'})
+  assert.throws(()=>book.access(user,end),status(403))
+  assert.equal(book.account(user,end).subscriptions[0].auto_renew,false)
+  assert.throws(()=>book.configure({billing_mode:'free',expected_admission_mode:'open'}),status(409))
+  for (const invalid of [0,-1,1.1,1001,'5']) assert.throws(()=>book.configure({subscription_multiplier:invalid}),status(400))
+})
+test('upgrading an established ledger keeps admission private, custom offers and confirmed renewal prices', t => {
+  for (const stock of [true,false]) {
+    const sql=database(t)
+    let book=new Ledger(sql,ethDeployment)
+    book.enroll(user,now)
+    book.reviewAccess(user,'approved')
+    book.configure({access_mode:'paid',monthly_usd:'1.00',subscription_multiplier:5})
+    gift(book,3_000_000)
+    buyPlan(book)
+    const old={access_mode:'paid',monthly_usd:stock?'1.00':'3.00',free_weekly_tokens:100_000,input_usd:'1.00',output_usd:'2.00'}
+    sql.exec('UPDATE settings SET body=? WHERE id=1',JSON.stringify(old))
+    book=new Ledger(sql,ethDeployment)
+    const settings=book.settings(), account=book.account(user,now)
+    assert.deepEqual([settings.service_enabled,settings.admission_mode,settings.billing_mode,settings.include_free_allowance],[true,'whitelist','paid',false])
+    assert.deepEqual([settings.monthly_usd,settings.subscription_multiplier], stock?['2.00',20]:['3.00',5])
+    assert.equal(account.subscriptions[0].price_tokens,1_000_000)
+    assert.equal(account.wallet_tokens,2_000_000)
+    book.renewDue(Date.UTC(2027,1,28,12))
+    assert.equal(book.user(user).wallet_tokens,1_000_000)
+    assert.deepEqual(new Ledger(sql,ethDeployment).settings(),settings)
+  }
+})
 test('USD buys whole tokens, output rates support fractional ratios, and invalid dollar amounts are refused', () => {
   assert.equal(tokensForUsd(100, '1.00'),1_000_000)
   assert.equal(usageTokens(0,500_000,defaults),1_000_000)

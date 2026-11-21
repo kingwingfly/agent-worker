@@ -86,23 +86,28 @@ async function publicPricing() {
   try {
     const {plan, chains} = await api("/api/pricing");
     retry.hidden = true;
+    const whitelist = plan.admission_mode === "whitelist";
     byId("pricing-intro").textContent = plan.require_payment ? "Buy tokens for chat or spend them on a monthly membership." : "";
     if (plan.access_mode === "closed") {
-      offers.replaceChildren(element("h2", "Access is closed"), element("p", "You can apply now. The administrator must open chat and approve your account before you can use it."));
+      offers.replaceChildren(element("h2", "Access is closed"), element("p", whitelist
+        ? "You can apply now. Chat opens when the administrator enables the service and approves your account."
+        : "Chat will be available to everyone when the administrator opens the service."));
       return;
     }
     if (!plan.require_payment) {
-      offers.replaceChildren(element("h2", "Free access"), element("p", "Approved Telegram accounts can chat for free."));
+      offers.replaceChildren(element("h2", "Free access"), element("p", whitelist ? "Whitelisted Telegram accounts can chat for free." : "Everyone can chat for free."));
       return;
     }
     const ways = chains.filter(chain => Object.hasOwn(networks, chain));
-    const membership = plan.free_weekly_tokens > 0
-      ? `Approved accounts receive ${number(plan.free_weekly_tokens)} tokens per week. ${usd(plan.monthly_usd)} per month raises that to ${number(plan.paid_weekly_tokens)} (5× free).`
-      : "Buy wallet tokens to use the service.";
+    const audience = whitelist ? "Whitelist approval is required." : "Open to everyone.";
+    const starter = plan.include_free_allowance && plan.free_weekly_tokens > 0
+      ? ` Your account includes ${number(plan.free_weekly_tokens)} free tokens each week.` : " Fund your wallet to start chatting.";
+    const membership = plan.paid_weekly_tokens > 0
+      ? `Subscribe for ${usd(plan.monthly_usd)} per month to get ${number(plan.paid_weekly_tokens)} tokens per week. Four weekly allowances cost ${usd(plan.four_week_value_usd)} at wallet rates.` : "";
     const methods = new Intl.ListFormat("en", { type: "disjunction" }).format([...ways, "Telegram Stars"]);
     const payment = ways.length ? "Pay with " + methods + "." : "Buy tokens with Telegram Stars in your private chat using /topup.";
-    offers.replaceChildren(element("h2", "Pay as you go"), rateList(plan), element("p", usageExample(plan), "hint"),
-      element("p", membership, "offer-plan"), element("p", payment, "hint"));
+    offers.replaceChildren(element("h2", "Pay as you go"), element("p", audience + starter), rateList(plan), element("p", usageExample(plan), "hint"),
+      ...(membership ? [element("p", membership, "offer-plan")] : []), element("p", payment, "hint"));
   } catch {
     offers.replaceChildren(element("h2", "Current prices"), element("p", "Pricing is temporarily unavailable. You can still sign in.", "muted"));
     retry.hidden = false;
@@ -215,7 +220,7 @@ function showPlan() {
   const missing = Math.max(0, plan.plan_price_tokens - current.wallet_tokens);
   byId("plan-price").textContent = eligible ? usd(plan.monthly_usd) + " per month" : "Currently unavailable";
   byId("plan-title").textContent = eligible
-    ? `${number(plan.paid_weekly_tokens)} tokens each week (5× free). Renews from your wallet at ${number(plan.plan_price_tokens)} tokens per month.` : "";
+    ? `${number(plan.paid_weekly_tokens)} tokens each week (${number(plan.subscription_multiplier)}× the base allowance). Four weeks cost ${usd(plan.four_week_value_usd)} at wallet rates. Renews from your wallet at ${number(plan.plan_price_tokens)} tokens per month.` : "";
   byId("wallet-shortfall").hidden = !eligible || !missing || Boolean(review);
   byId("wallet-shortfall").textContent = `Add ${number(missing)} more wallet tokens to subscribe.`;
   byId("review-plan").hidden = !eligible || Boolean(review) || missing > 0;
@@ -248,12 +253,12 @@ function displayAccount(data) {
   byId("customer-account").hidden = false;
   byId("logout").hidden = false;
   byId("wallet-balance").textContent = number(data.wallet_tokens);
-  const approved = data.approval_status === "approved" && !data.blocked;
-  byId("balance").textContent = data.blocked ? "Blocked" : plan.access_mode === "closed" ? "Closed" : !approved ? "Approval required" : plan.require_payment ? number(data.available_tokens) : "Unlimited";
-  byId("balance-unit").hidden = !approved || !plan.require_payment;
-  byId("weekly-allowance").hidden = !approved || !plan.require_payment;
-  byId("application").hidden = approved || data.blocked;
-  byId("apply-form").hidden = data.approval_status !== "none" || data.blocked;
+  const needsApproval = plan.admission_mode === "whitelist" && data.approval_status !== "approved";
+  byId("balance").textContent = data.blocked ? "Blocked" : plan.access_mode === "closed" ? "Closed" : needsApproval ? "Approval required" : plan.require_payment ? number(data.available_tokens) : "Unlimited";
+  byId("balance-unit").hidden = !data.admitted || !plan.require_payment;
+  byId("weekly-allowance").hidden = !data.admitted || !plan.require_payment || !data.allowance_tokens;
+  byId("application").hidden = !needsApproval || data.blocked;
+  byId("apply-form").hidden = !needsApproval || data.approval_status !== "none" || data.blocked;
   const applicationStatus = {none: "Apply with your signed-in Telegram account.", pending: "Your application is waiting for review.",
     declined: "Your application was declined. Contact payment support for help.", revoked: "Your access was revoked. Contact payment support for help."};
   byId("application-status").textContent = applicationStatus[data.approval_status] || "";
@@ -265,11 +270,11 @@ function displayAccount(data) {
   const active = monthlyMember(), previous = data.subscriptions.filter(row => row.id !== active?.id);
   byId("past-memberships").hidden = !previous.length;
   byId("my-subscriptions").replaceChildren(...previous.map(subscription));
-  salesPaused = !plan.require_payment || !approved;
+  salesPaused = !plan.require_payment || !data.admitted;
   byId("top-up").hidden = salesPaused;
   byId("membership").hidden = salesPaused && !active;
   byId("buy-options").hidden = salesPaused && !active;
-  byId("access-message").hidden = !salesPaused || (!approved && !data.blocked && plan.access_mode !== "closed");
+  byId("access-message").hidden = !salesPaused || (needsApproval && !data.blocked && plan.access_mode !== "closed");
   byId("access-message").textContent = data.blocked
     ? "Account access is blocked. Contact payment support for help."
     : plan.access_mode === "closed" ? "Chat access is closed. Your wallet and past invoices are available here."

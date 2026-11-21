@@ -16,8 +16,8 @@ Deploy this Worker alongside the gateway to sell prepaid access. The checkout li
    npx wrangler secret put SOL_RPC_URL --config billing/wrangler.toml
    ```
 4. Open `https://<billing-host>/admin#deposits` through Cloudflare Access. Enter a public receiving address for either or both networks and select **Save deposit addresses**. Choose a wallet you control that accepts native ETH with transaction data or native SOL with a memo. The merchant keeps the signing keys. Each field can also inherit an optional Wrangler `[vars]` value, `ETH_RECIPIENT` or `SOL_RECIPIENT`. Saving a dashboard address overrides that network immediately. Clearing a saved or inherited address and saving disables that network. **Use Wrangler default** followed by **Save deposit addresses** restores inheritance. Editing one network leaves the other network's source alone.
-   In **Plan settings**, set the USD rates per million input and output tokens, the free weekly allowance, the monthly subscription price and the number of Telegram Stars per dollar. Add your support contact and provider cost rates there too.
-5. In the gateway's `wrangler.toml`, uncomment the `[[services]]` binding for `BILLING`, including the named `GatewayBilling` entrypoint. Set `BILLING_ENABLED = "true"` and deploy the gateway with its usual command. Set `ALLOWED_TG_USERS = "*"` once to let Telegram users reach the application flow and manage all approvals from the dashboard. An explicit static list is an additional restriction applied before the dashboard whitelist. The gateway needs an Anthropic-compatible `/v1/messages/count_tokens` endpoint for metered access.
+   In **Plan settings**, set the USD rates per million input and output tokens, the weekly base allowance, subscriber multiplier, optional free allowance, monthly subscription price and the number of Telegram Stars per dollar. Add your support contact and provider cost rates there too.
+5. In the gateway's `wrangler.toml`, uncomment the `[[services]]` binding for `BILLING`, including the named `GatewayBilling` entrypoint. Set `BILLING_ENABLED = "true"` and deploy the gateway with its usual command. With billing enabled, the dashboard controls Telegram admission. Deployments with billing disabled use the gateway's static `ALLOWED_TG_USERS` setting. The gateway needs an Anthropic-compatible `/v1/messages/count_tokens` endpoint for metered access.
 6. Register the Telegram webhook with `pre_checkout_query` and `message` included. Using the same bot token, public gateway origin and webhook secret as the main deployment, run
    ```sh
    curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
@@ -28,21 +28,22 @@ Deploy this Worker alongside the gateway to sell prepaid access. The checkout li
 
 ## Opening chat and approving users
 
-In **Admin → Plan settings → Chat access**, select a mode and save. Both an open mode and an approved Telegram account are required for chat, model calls and new purchases. An airdrop, an existing wallet balance or a subscription gives no automatic approval. When upgrading a ledger without an explicit access mode, open access and approve the accounts you want to admit.
+In **Admin → Plan settings → Service access**, choose who can join and how chat is billed. Select **Open the service** when ready and save. While the service is closed, chat and new purchases are paused. Whitelist applications still work. You can set prices, addresses and admission before opening.
 
-| Saved setup | What customers get |
-| --- | --- |
-| **Closed** (default) | Chat and new purchases are blocked for everyone. Applicants can still request access. Saving an address or approving an account leaves the service closed. |
-| **Open paid access** | Requires a configured address and mainnet RPC for at least one network, or explicit **Allow Stars-only billing**. Approved users receive the weekly allowance and can top up or subscribe. |
-| **Open free access** | Approved users can chat without a weekly billing limit or wallet deduction. New sales pause. Both receiving addresses can be blank. |
+| Who can join | Free chat | Wallet or subscription |
+| --- | --- | --- |
+| Everyone | Any Telegram account can chat for free. | Anyone can buy wallet tokens or subscribe. |
+| Whitelist only | Approved accounts can chat for free. | Approval is required before funding or using the service. |
+
+Free chat has no weekly billing limit and needs no receiving address. Paid mode requires a receiving address and mainnet RPC for at least one chain, or explicit Stars-only billing. By default each chat needs wallet tokens or remaining subscription quota. To offer a free tier, enable **Give non-subscribers the base allowance every week in paid mode**. Suspended accounts are blocked in all four combinations.
 
 Removing the last configured payment method while paid access is open closes chat. Restoring an address alone leaves it closed until an admin opens it again. Closing chat or selecting free access stops automatic renewal on existing memberships. Customers keep the rest of their paid term and wallet balance. They can subscribe again after the term ends if paid access resumes. Calls already in progress settle under their original terms. Free calls still record usage and provider cost. Suspensions and the gateway's optional daily budget continue to apply.
 
 ### Apply and review
 
 - A user sends `/apply` or `/apply Please add me to the workspace` in a **private** chat with the bot. Alternatively, they send `/account`, sign in to the checkout and select **Apply for access**. Telegram supplies the applicant's identity. The optional note helps the admin recognize the request.
-- In **Admin → Users → Access applications**, the administrator sees the applicant's Telegram name and username when available, note and application time. Choose **Approve** or **Decline** on that row. Filter the user list to **Whitelist** to see approved accounts. For direct grants, use **Add a user → Add to whitelist** or open an existing account and choose **Add to whitelist**. **Remove from whitelist** takes effect on the next request, including for active sessions, and stops subscription renewals for that account.
-- `POST /api/apply` accepts a JSON object with an optional `note` of up to 500 characters, such as `{"note":"I’m on the design team"}`. It uses the secure checkout session issued after `/account` sign-in. The response contains `status` and a confirmation message. Repeated submissions return the existing decision. Customers can check `approval_status` in `GET /api/account` or send `/account` to the bot. A declined or revoked account needs a new administrator decision.
+- In **Admin → Users → Access applications**, the administrator sees the applicant's Telegram name and username when available, note and application time. Choose **Approve** or **Decline** on that row. Filter the user list to **Whitelist** to see approved accounts. For direct grants, use **Add a user → Add to whitelist** or open an existing account and choose **Add to whitelist**. In whitelist mode, removing approval blocks the next request and stops renewal. In open mode, suspending the account blocks it. Switching back to whitelist mode enforces the saved list and stops renewals for ineligible accounts.
+- `POST /api/apply` accepts a JSON object with an optional `note` of up to 500 characters, such as `{"note":"I’m on the design team"}`. It uses the secure checkout session issued after `/account` sign-in. The response contains `status` and a confirmation message. Repeated submissions return the existing decision. Customers can check `approval_status` in `GET /api/account` or send `/account` to the bot. In whitelist mode a declined or revoked account needs a new administrator decision. In open admission the API returns `open` and leaves the whitelist and application queue untouched.
 
 Keep the RPC for a retired chain available while outstanding payments settle. Removing or changing a receiving address stops the checkout from inviting new transfers to it. The ledger can still verify transfers to the original invoice address within its deadline, and can record Stars payments already approved. A temporary RPC or price-feed outage prevents the affected quote from being issued. It leaves the saved charging policy in effect.
 
@@ -52,19 +53,21 @@ Keep the RPC for a retired chain available while outstanding payments settle. Re
 | --- | --- |
 | Input | $1.00 per million tokens |
 | Output | $2.00 per million tokens |
-| Free allowance | 100,000 tokens per week |
-| Monthly subscription | $1.00, paid with 1,000,000 wallet tokens |
-| Subscriber allowance | 500,000 tokens per week (5× free) |
+| Weekly base | 100,000 tokens. Giving this allowance to non-subscribers is optional and starts off. |
+| Monthly subscription | $2.00, paid with 2,000,000 wallet tokens |
+| Subscriber allowance | 2,000,000 tokens per week (20× base). Four full weekly allowances cost $8.00 at wallet rates. |
 
 A customer enters a dollar amount and receives whole tokens at the input price. At the default rates, $1 buys enough for 1,000,000 input tokens or 500,000 output tokens. A call with 100,000 input and 10,000 output uses 120,000 tokens. Both the plan and a top-up of the same dollar amount use the same whole-token conversion. Model calls use the prices in effect when they start. Input includes fresh, cache-write and cache-read tokens. The ledger rounds the output portion up once per call.
 
-Each account's allowance refills every seven days from enrollment. Chat spends the weekly allowance first and then the purchased wallet balance. Wallet tokens persist. An upgrade raises the current week's total to 5× the free allowance and carries forward usage already spent. There is no five-hour window. Changing the free allowance updates both tiers. Setting it to zero leaves direct wallet usage available and pauses subscription sales and renewals.
+Each account's allowance refills every seven days from enrollment. Chat spends the weekly allowance first and then the purchased wallet balance. Wallet tokens persist. A subscription sets the current week's limit to the base allowance times the configured multiplier and carries forward usage already spent. The only refill window is seven days. Adjusting the base or multiplier updates current weekly limits. Disabling the free tier preserves subscriber allowances. Setting the base to zero pauses subscription sales and renewals while wallet spending continues.
 
-The checkout and the bot's private `/subscribe` command show the monthly token charge before confirmation. Only the wallet pays for subscriptions. A subscription renews at the confirmed token price each calendar month. A January 31 subscription renews on February's last day, then on March 31. Cancel in the checkout or with `/unsubscribe` to keep the current paid term and stop its next renewal. Insufficient wallet funds at renewal return the account to the free tier. [Cloudflare Durable Object alarms](https://developers.cloudflare.com/durable-objects/api/alarms/)
+The checkout and the bot's private `/subscribe` command show the monthly token charge before confirmation. Only the wallet pays for subscriptions. A subscription renews at the confirmed token price each calendar month. A January 31 subscription renews on February's last day, then on March 31. Cancel in the checkout or with `/unsubscribe` to keep the current paid term and stop its next renewal. If the wallet cannot fund renewal, chat can use remaining wallet tokens and any enabled free allowance. [Cloudflare Durable Object alarms](https://developers.cloudflare.com/durable-objects/api/alarms/)
+
+On upgrade, existing deployments keep their open or closed state and start with whitelist admission. The previous stock offer ($1 per month, 100,000 base tokens, $1/$2 input/output rates) switches to the new defaults. Custom pricing and its existing 5× multiplier are preserved. Each active subscription keeps its confirmed renewal price. The free weekly tier is opt-in after upgrading.
 
 ## Buying tokens
 
-1. Once your account is approved and paid access is open, send `/account` in a private chat with the bot. Open the merchant's standalone checkout in your browser and sign in with the code within ten minutes.
+1. Once paid access is open and you meet the admission policy, send `/account` in a private chat with the bot. Open the merchant's standalone checkout in your browser and sign in with the code within ten minutes.
 2. Under **Buy tokens**, enter a USD amount, choose **ETH** or **SOL**, then select **Get payment quote**. The invoice gives you the wallet tokens, exact coin amount, mainnet, recipient, reference and UTC deadline. The checkout checks the merchant's mainnet RPC before issuing the quote.
 3. Approve one transfer on the selected mainnet. Leave enough in your wallet to cover its network fee separately.
    - For **ETH**, choose **Pay with Ethereum wallet**. A compatible browser wallet fills in the recipient, exact native ETH and hex transaction data. Approving submits the hash for verification. To pay manually, copy all three fields into an Ethereum mainnet wallet that supports transaction data, then paste the hash into **Verify payment**. [Ethereum JSON-RPC](https://ethereum.org/developers/docs/apis/json-rpc/)
@@ -97,7 +100,7 @@ On upgrade, existing wallet balances, passes, outstanding invoices and usage res
 ## Operator dashboard
 
 - **Overview** shows USD top-up sales, actual native amounts received, active subscriptions, model tokens and estimated cost. Refunds are excluded. Spending tokens already in a wallet adds no new sale.
-- **Users** supports Telegram ID search and pre-enrollment. A user page shows the wallet, weekly usage and next refill, subscription and payment history, and account adjustments. Admins can airdrop tokens, grant a fixed term of the 5× plan, revoke a subscription or suspend an account.
+- **Users** supports Telegram ID search and pre-enrollment. A user page shows the wallet, weekly usage and next refill, subscription and payment history, and account adjustments. Admins can airdrop tokens, grant a fixed term of the configured plan, revoke a subscription or suspend an account.
 - **Chat history and files** opens automatically under **Users → select a Telegram ID**. The latest captured turn opens with its prompt, final reply and generated files. Use **Preview** on text files or **Download** for the original. History includes attributed group and guest turns completed while the gateway billing integration was enabled. Each text field retains up to 64,000 characters. The text viewer reads the first 32 KiB and downloads stream through authenticated admin routes. **Private chat storage** gives access to private output files and checkpoint archives already in the gateway bucket by Telegram ID, including older checkpoints. An archive contains the original transcript and workspace. If an older private account has never enrolled in billing, use **Users → Add a user** with its Telegram ID to browse its existing storage.
 - **Cleanup** takes a user ID and UTC cutoff. It removes captured turns older than that cutoff and the R2 output files belonging to them, in resumable batches. The gateway manages its recovery checkpoints under its existing retention policy. Accounts, payment identifiers, grants and usage totals survive cleanup.
 
