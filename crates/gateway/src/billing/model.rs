@@ -164,6 +164,13 @@ fn response_limit(m: &mut Value) -> std::result::Result<&'static str, &'static s
     {
         return Err("Only inline text and local function tools are supported.");
     }
+    // Pi represents the chat's automatic effort as "none". Some Grok-compatible
+    // providers only accept explicit effort on selected models. Omission uses their default.
+    if m["reasoning"] == json!({"effort":"none"}) {
+        m.as_object_mut()
+            .expect("validated response request")
+            .remove("reasoning");
+    }
     m["store"] = false.into();
     Ok("max_output_tokens")
 }

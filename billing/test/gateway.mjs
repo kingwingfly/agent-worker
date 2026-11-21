@@ -89,6 +89,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
       if (url.pathname === '/v1/responses') {
         assert.equal(req.headers.get('authorization'), 'Bearer test-model-key')
         assert.equal(body.store, false)
+        assert.equal(body.reasoning, undefined)
         const usage={input_tokens:12,output_tokens:3,input_tokens_details:{cached_tokens:4}}
         return new Response('event: response.completed\ndata: '+JSON.stringify({type:'response.completed',response:{usage}})+'\n\n',
           {headers:{'content-type':'text/event-stream'}})
@@ -281,7 +282,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   const responses=await mf.getWorker('responses')
   await webhook(responses,privateUpdate('use responses'))
   const respond=body=>responses.fetch('https://agent.test/llm/v1/responses',post(body,headers))
-  const input={model:'large',input:[{role:'user',content:[{type:'input_text',text:'hello'}]}],stream:true,max_output_tokens:10000}
+  const input={model:'large',reasoning:{effort:'none'},input:[{role:'user',content:[{type:'input_text',text:'hello'}]}],stream:true,max_output_tokens:10000}
   assert.equal((await respond({...input,previous_response_id:'external'})).status,400)
   const response=await respond(input)
   assert.equal(response.status,200,await response.text())
