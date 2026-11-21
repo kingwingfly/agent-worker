@@ -46,6 +46,8 @@ use crate::{
 pub const SESSION_BINDING: &str = "SESSION";
 /// Carries the Durable Object's name, which it cannot always read from its own id.
 pub const NAME_HEADER: &str = "x-session-name";
+/// Set by the gateway from the authenticated webhook URL. Public headers are never forwarded.
+pub const ORIGIN_HEADER: &str = "x-session-webhook-origin";
 /// Requests to the object: a Telegram update, tokens spent as seen by the LLM proxy, or
 /// a proxy asking whether a session token may still be acted on.
 pub const UPDATE_PATH: &str = "/update";
@@ -257,6 +259,12 @@ struct Session {
     /// Account authorized to spend with the current container token in a paid deployment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token_payer: Option<i64>,
+    /// Last authenticated Telegram origin, retained for alarms and cold starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    webhook_origin: Option<String>,
+    /// Callback origin supplied at the last container start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runner_origin: Option<String>,
     /// A state archive for the conversation exists in R2.
     has_state: bool,
     /// The checkpoint that archive is: what the conversation was last saved as, and what
@@ -481,8 +489,15 @@ impl DurableObject for SessionDO {
                 None => Response::empty(),
             };
         }
+        if request.path() != UPDATE_PATH || request.method() != Method::Post {
+            return Response::error("not found", 404);
+        }
         let name = request.headers().get(NAME_HEADER)?.unwrap_or_default();
+        let origin = request.headers().get(ORIGIN_HEADER)?;
         let update: Update = request.json().await?;
+        if origin.is_some() && self.inner.session.borrow().webhook_origin != origin {
+            self.inner.update(|session| session.webhook_origin = origin);
+        }
         if let Err(error) = self.inner.on_update(&name, update).await {
             console_error!("handling an update failed: {error}");
         }
@@ -517,7 +532,12 @@ fn today() -> u64 {
 
 impl Inner {
     fn cfg(&self) -> Result<Config> {
-        Config::load(&self.env)
+        let mut cfg = Config::load(&self.env)?;
+        if cfg.public_origin.is_none() {
+            cfg.public_origin
+                .clone_from(&self.session.borrow().webhook_origin);
+        }
+        Ok(cfg)
     }
 
     fn host(&self) -> Result<Host> {
@@ -1290,19 +1310,20 @@ impl Inner {
     }
 
     async fn drive_once(self: &Rc<Self>) -> Result<()> {
-        if self.turn_to_drive().is_none() {
+        let Some(turn) = self.turn_to_drive() else {
             return Ok(());
-        }
+        };
         let cfg = self.cfg()?;
         let host = self.host()?;
         if let Host::Container(container) = &host {
             // A shared chat keeps its conversation when another member starts a turn.
             // Only a fresh runner and token may spend for the new payer.
-            let changed_payer = cfg.billing_enabled && {
+            let needs_restart = {
                 let session = self.session.borrow();
-                session.token_payer != session.payer()
+                (cfg.billing_enabled && session.token_payer != session.payer())
+                    || (!turn.delivered && session.runner_origin != cfg.public_origin)
             };
-            if container.running() && changed_payer {
+            if container.running() && needs_restart {
                 self.live.borrow_mut().socket = None;
                 host.stop().await?;
             }
@@ -1363,17 +1384,18 @@ impl Inner {
             let session = self.session.borrow();
             (session.name.clone(), session.claude_session_id.clone())
         };
-        let mut expires_at = now_ms() / 1000 + TOKEN_TTL_SECS;
-        if cfg.billing_enabled {
-            expires_at = expires_at.max(self.session.borrow().token_expires_at + 1);
-        }
+        let origin = cfg.public_origin.as_deref().ok_or_else(|| {
+            error("missing gateway address; send a new Telegram message to reconnect")
+        })?;
+        let expires_at =
+            (now_ms() / 1000 + TOKEN_TTL_SECS).max(self.session.borrow().token_expires_at + 1);
         let claims = Claims {
             session: name,
             expires_at,
         };
         let token = token::sign(cfg.token_secret.as_bytes(), &claims);
         let mut vars = vec![
-            (runner_env::WORKER_ORIGIN, cfg.public_origin.as_str()),
+            (runner_env::WORKER_ORIGIN, origin),
             (runner_env::SESSION_TOKEN, token.as_str()),
             (runner_env::MODEL_API, cfg.model_profile.api_format.name()),
             (runner_env::CLAUDE_SESSION_ID, claude_session_id.as_str()),
@@ -1395,6 +1417,7 @@ impl Inner {
             session.control_secret = secret;
             session.token_expires_at = expires_at;
             session.token_payer = session.payer().filter(|_| cfg.billing_enabled);
+            session.runner_origin = Some(origin.to_owned());
             session.needs_restore = session.has_state;
             // A new runner counts its frames from one again.
             session.last_seq = 0;

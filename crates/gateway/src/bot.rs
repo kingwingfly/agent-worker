@@ -36,7 +36,12 @@ impl Bot {
     pub fn new(cfg: &Config) -> Self {
         Self {
             base: format!("{}/bot{}", cfg.telegram_api, cfg.bot_token),
-            hidden: scrub::host_of(&cfg.public_origin).to_owned(),
+            hidden: cfg
+                .public_origin
+                .as_deref()
+                .map(scrub::host_of)
+                .unwrap_or_default()
+                .to_owned(),
         }
     }
 

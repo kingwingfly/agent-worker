@@ -141,7 +141,7 @@ Needs a Workers Paid plan, Docker or podman for building the images, and `cargo 
 
 With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in front of the `wrangler deploy` command below. The wrapper adapts what podman does differently from Docker: two `build` arguments, and the image digest reported after a push, which wrangler uses to tell Cloudflare what to run. Rootless podman needs subordinate id ranges for your user (`grep "^$USER:" /etc/subuid /etc/subgid`), or installing packages inside the image build fails.
 
-1. Edit `[vars]` in `wrangler.toml`: `PUBLIC_ORIGIN`, `LLM_BASE_URL`, `MODEL`, `SMALL_MODEL`, `ALLOWED_TG_USERS`. For a model other than the default, see "Long conversations" above for the size at which conversations are compacted. `PUBLIC_ORIGIN` must be an address the Worker is really served at, because the agent containers call it for every model and MCP request: either its `workers.dev` address, or your own domain declared under `routes` with `workers_dev = false`.
+1. Configure `LLM_BASE_URL`, `MODEL`, `SMALL_MODEL` and `ALLOWED_TG_USERS` in the Wrangler variables as needed. Containers use the origin that receives the authenticated Telegram webhook for model and MCP requests. If a reverse proxy exposes only the webhook, set `PUBLIC_ORIGIN` to the reachable origin that serves the gateway's `/llm` and `/mcp` routes. For model-specific compaction settings, see “Long conversations” above.
 2. Create the bucket and set the secrets:
    ```sh
    npx wrangler r2 bucket create agent-worker-state
@@ -151,10 +151,10 @@ With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in fr
    npx wrangler secret put SESSION_TOKEN_SECRET      # a random string of 16 characters or more
    ```
 3. If you enabled billing and want to enter your provider credentials in the dashboard, omit `LLM_BASE_URL` and remove `LLM_API_KEY` from `[secrets].required`. Run `npx wrangler deploy`. It requires every secret named under `[secrets]` in `wrangler.toml`. The first deploy builds and pushes both images, which takes a few minutes. The agent image sets the modes of the files it takes from the checkout itself, so you can close `containers/agent/system.md` or a skill to the other users of the machine you build on; the agent, which is not root in its container, reads them all the same.
-4. Register the webhook with the same secret:
+4. Set the shell variable `GATEWAY_URL` to the deployed Worker's public HTTPS origin and register the webhook with the same secret.
    ```sh
    curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
-     -d url="$PUBLIC_ORIGIN/tg/webhook" -d secret_token="$TELEGRAM_WEBHOOK_SECRET" \
+     -d url="$GATEWAY_URL/tg/webhook" -d secret_token="$TELEGRAM_WEBHOOK_SECRET" \
      -d 'allowed_updates=["message","callback_query","guest_message","stopped_message_generation","pre_checkout_query"]'
    ```
    Telegram sends only the kinds of update named here. A webhook registered before payment or guest updates were supported has to be registered again, or the bot never hears a guest summons or a press on a draft's Stop button. The answer does not say which kinds are in force: for an address and secret it already has, it is "Webhook is already set" whether or not the list changed. `curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"` shows them under `allowed_updates`. If `curl` ends with `URL rejected` after printing the answer, a space got in behind one of the backslashes when the command was pasted, and whatever followed it was not sent.
@@ -280,7 +280,7 @@ To try a change without building the image, install Chromium or Chrome and Pytho
 
 | Variable | Default | |
 |---|---|---|
-| `PUBLIC_ORIGIN` | required | Where containers reach the Worker |
+| `PUBLIC_ORIGIN` | Origin of the authenticated Telegram webhook | Optional address for containers to call the gateway's model and MCP routes |
 | `LLM_BASE_URL`, `LLM_API_KEY` | required for model calls unless saved in the dashboard | Provider base URL and its API key. Store the Wrangler key as a secret. |
 | `LLM_API_FORMAT` | `anthropic-messages` | Wrangler protocol. The dashboard can select Anthropic Messages, OpenAI Chat Completions or OpenAI Responses. |
 | `LLM_AUTH_STYLE` | `bearer` | `bearer` or `x-api-key`. The dashboard model settings can override this. |

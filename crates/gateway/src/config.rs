@@ -76,8 +76,8 @@ pub struct ProviderOverride {
 
 #[derive(Clone)]
 pub struct Config {
-    /// Origin agent containers reach this Worker at, without a trailing slash.
-    pub public_origin: String,
+    /// Explicit container callback origin, or the origin of an authenticated Telegram update.
+    pub public_origin: Option<String>,
     /// Bot API server, normally Telegram's own.
     pub telegram_api: String,
     pub bot_token: String,
@@ -114,8 +114,47 @@ fn var(env: &Env, name: &str) -> Option<String> {
     (!value.trim().is_empty()).then_some(value)
 }
 
-fn required(env: &Env, name: &str) -> Result<String> {
-    var(env, name).ok_or_else(|| error(format!("variable {name} is not set")))
+fn configured_origin(value: &str) -> Result<String> {
+    let invalid = || {
+        error(
+            "PUBLIC_ORIGIN must be an HTTP or HTTPS origin without a path, credentials, query or fragment",
+        )
+    };
+    let url = worker::Url::parse(value.trim()).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+#[cfg(test)]
+#[test]
+fn configured_callbacks_must_be_bare_origins() {
+    assert_eq!(
+        configured_origin(" https://Worker.Example/ ").unwrap(),
+        "https://worker.example"
+    );
+    assert_eq!(
+        configured_origin("http://127.0.0.1:8787").unwrap(),
+        "http://127.0.0.1:8787"
+    );
+    for invalid in [
+        "gateway.example",
+        "file:///tmp/a",
+        "https://user:pass@example.org",
+        "https://example.org/tg/webhook",
+        "https://example.org/?key=x",
+        "https://example.org/#x",
+    ] {
+        assert!(configured_origin(invalid).is_err());
+    }
 }
 
 /// The shortest key session tokens may be signed with. Whoever holds a token can try
@@ -172,9 +211,10 @@ fn seconds(env: &Env, name: &str, default: u64) -> Result<u64> {
 impl Config {
     pub fn load(env: &Env) -> Result<Self> {
         Ok(Self {
-            public_origin: required(env, "PUBLIC_ORIGIN")?
-                .trim_end_matches('/')
-                .to_owned(),
+            public_origin: var(env, "PUBLIC_ORIGIN")
+                .as_deref()
+                .map(configured_origin)
+                .transpose()?,
             telegram_api: var(env, "TELEGRAM_API_BASE")
                 .unwrap_or_else(|| "https://api.telegram.org".into())
                 .trim_end_matches('/')

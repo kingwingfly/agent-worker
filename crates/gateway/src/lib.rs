@@ -34,7 +34,7 @@ use worker::{
 use crate::{
     bot::Bot,
     config::Config,
-    session::{GONE, NAME_HEADER, SESSION_BINDING, UPDATE_PATH},
+    session::{GONE, NAME_HEADER, ORIGIN_HEADER, SESSION_BINDING, UPDATE_PATH},
     update::{TurnedAway, Update},
 };
 
@@ -52,7 +52,7 @@ async fn fetch(request: Request, env: Env, ctx: Context) -> Result<Response> {
         }
     };
     match path.as_str() {
-        "/tg/webhook" if request.method() == Method::Post => telegram(request, &env, &cfg).await,
+        "/tg/webhook" if request.method() == Method::Post => telegram(request, &env, cfg).await,
         path if path.starts_with("/llm/") => proxy::llm(request, &env, &ctx, &cfg).await,
         // Both are answered inside the MCP container: MCP calls by the MCP server, and
         // requests for the files it saved by the file server next to it.
@@ -69,7 +69,7 @@ fn under(path: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-async fn telegram(mut request: Request, env: &Env, cfg: &Config) -> Result<Response> {
+async fn telegram(mut request: Request, env: &Env, mut cfg: Config) -> Result<Response> {
     let presented = request
         .headers()
         .get("x-telegram-bot-api-secret-token")?
@@ -78,9 +78,11 @@ async fn telegram(mut request: Request, env: &Env, cfg: &Config) -> Result<Respo
         return Response::error("forbidden", 403);
     }
     let webhook_url = request.url()?;
+    cfg.public_origin
+        .get_or_insert_with(|| webhook_url.origin().ascii_serialization());
     let body = request.text().await?;
     if cfg.billing_enabled {
-        match billing::payment_update(env, cfg, &body).await {
+        match billing::payment_update(env, &cfg, &body).await {
             Ok(true) => return Response::empty(),
             Ok(false) => {}
             Err(cause) => {
@@ -90,14 +92,14 @@ async fn telegram(mut request: Request, env: &Env, cfg: &Config) -> Result<Respo
         }
     }
     // Ordinary updates are acknowledged even when the session cannot handle them.
-    if let Err(error) = take_update(&body, env, cfg, webhook_url.as_str()).await {
+    if let Err(error) = take_update(&body, env, &cfg, &webhook_url).await {
         console_error!("an update could not be handled: {error}");
     }
     Response::empty()
 }
 
 /// Hands an update to the session it is for, if it is for one and its user is let in.
-async fn take_update(body: &str, env: &Env, cfg: &Config, webhook_url: &str) -> Result<()> {
+async fn take_update(body: &str, env: &Env, cfg: &Config, webhook_url: &worker::Url) -> Result<()> {
     let Ok(update) = serde_json::from_str::<Update>(body) else {
         return Ok(());
     };
@@ -113,12 +115,15 @@ async fn take_update(body: &str, env: &Env, cfg: &Config, webhook_url: &str) -> 
         return Ok(());
     }
 
-    if cfg.billing_enabled && billing::intercept(env, cfg, &update, &origin, webhook_url).await? {
+    if cfg.billing_enabled
+        && billing::intercept(env, cfg, &update, &origin, webhook_url.as_str()).await?
+    {
         return Ok(());
     }
     let name = origin.session;
     let headers = Headers::new();
     headers.set(NAME_HEADER, &name)?;
+    headers.set(ORIGIN_HEADER, &webhook_url.origin().ascii_serialization())?;
     headers.set("content-type", "application/json")?;
     let mut init = RequestInit::new();
     init.with_method(Method::Post)

@@ -52,10 +52,13 @@ async fn ensure_payment_updates(
     // workers.dev name. Only re-register an endpoint authenticated by this request or
     // explicitly configured by the deployer. Never deliver the secret to another URL.
     let registered = worker::Url::parse(url).ok();
-    let canonical = format!("{}/tg/webhook", cfg.public_origin);
+    let canonical = cfg
+        .public_origin
+        .as_ref()
+        .map(|origin| format!("{origin}/tg/webhook"));
     let known = [
         Some(received_url),
-        Some(canonical.as_str()),
+        canonical.as_deref(),
         cfg.registered_webhook.as_deref(),
     ]
     .into_iter()

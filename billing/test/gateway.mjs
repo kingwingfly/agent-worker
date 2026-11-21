@@ -32,6 +32,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
       TELEGRAM_WEBHOOK_SECRET:'test-webhook',SESSION_TOKEN_SECRET:secret,DEV_RUNNER_URL:'https://runner.test',DEV_MCP_URL:'https://mcp.test'}
   })
   const chatGateway = gateway(true)
+  delete chatGateway.bindings.PUBLIC_ORIGIN
   chatGateway.name = 'chat'
   chatGateway.bindings.LLM_API_FORMAT = 'openai-completions'
   chatGateway.bindings.LLM_BASE_URL = 'https://model.test/v1'

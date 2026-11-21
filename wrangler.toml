@@ -1,8 +1,7 @@
 name = "agent-worker"
 main = "crates/gateway/build/index.js"
 compatibility_date = "2026-10-01"
-# Serve at <name>.<subdomain>.workers.dev, which is what PUBLIC_ORIGIN below assumes. To
-# serve from your own domain instead, set this to false and add:
+# Serve at <name>.<subdomain>.workers.dev. For a custom domain, set this to false and add:
 #   routes = [{ pattern = "agent.example.com", custom_domain = true }]
 workers_dev = true
 # No per-version preview URLs: each would be one more public address for the same Worker.
@@ -34,8 +33,9 @@ required = [
 ]
 
 [vars]
-# Where agent containers reach this Worker.
-PUBLIC_ORIGIN = "https://agent-worker.example.workers.dev"
+# Containers use the origin of the authenticated Telegram webhook by default.
+# Set this only when containers should call a different public address serving this gateway.
+# PUBLIC_ORIGIN = "https://gateway.example.com"
 # Pi connects through the Worker using anthropic-messages, openai-completions or openai-responses.
 LLM_API_FORMAT = "anthropic-messages"
 LLM_BASE_URL = "https://llm-gateway.example.com"
