@@ -54,6 +54,13 @@ export function monthsAfter(at, months, day = new Date(at).getUTCDate()) {
 const orders = `SELECT i.*,t.tokens,t.usd_cents,t.rate,c.tx AS submitted_tx,c.next_check,c.error AS claim_error
   FROM invoices i LEFT JOIN topups t ON t.invoice=i.id LEFT JOIN claims c ON c.invoice=i.id`
 
+function providerBase(raw) {
+  if (typeof raw !== 'string' || raw.length > 2048 || !/^https:\/\//i.test(raw) || /[\s\\?#\u0000-\u001f\u007f]/u.test(raw)) return null
+  if (!URL.canParse(raw)) return null
+  const url = new URL(raw)
+  return url.username || url.password ? null : url.href.replace(/\/+$/, '')
+}
+
 export class Ledger {
   constructor(sql, env = {}) {
     this.sql = sql
@@ -72,7 +79,9 @@ export class Ledger {
 
   providerStatus() {
     const row = this.one('SELECT base_url,revision FROM model_provider WHERE id=1')
-    return { source: row?.base_url ? 'dashboard' : 'wrangler', base_url: row?.base_url ?? '', revision: row?.revision ?? 0 }
+    // A combined deployment can prefill its Wrangler URL. Split Workers may only see the saved URL.
+    return { source: row?.base_url ? 'dashboard' : 'wrangler',
+      base_url: row?.base_url ?? providerBase(this.env.LLM_BASE_URL) ?? '', revision: row?.revision ?? 0 }
   }
   // Only the gateway's private binding reads the credential-bearing projection.
   providerConnection() {
@@ -85,13 +94,10 @@ export class Ledger {
     if (body.use_wrangler === true) {
       check(body.base_url === undefined && body.api_key === undefined, 'Choose either a dashboard provider or Wrangler settings.')
     } else {
-      const raw = body.base_url
-      const url = typeof raw === 'string' && raw.length <= 2048 && /^https:\/\//i.test(raw)
-        && !/[\s\\?#\u0000-\u001f\u007f]/u.test(raw) && URL.canParse(raw) ? new URL(raw) : null
-      check(url && !url.username && !url.password, 'Enter an HTTPS base URL without credentials, a query or a fragment.')
-      base = url.href.replace(/\/+$/, '')
+      base = providerBase(body.base_url)
+      check(base, 'Enter an HTTPS base URL without credentials, a query or a fragment.')
       if (body.api_key === undefined || body.api_key === '') {
-        check(current.base_url && new URL(current.base_url).origin === url.origin,
+        check(current.source === 'dashboard' && new URL(current.base_url).origin === new URL(base).origin,
           'Enter the API key for this provider. A new provider host requires its own key.')
         key = this.providerConnection().api_key
       } else {

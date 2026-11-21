@@ -192,7 +192,7 @@ function showProvider(data) {
   providerForm.elements.api_key.required = !saved;
   byId("provider-source").textContent = saved ? "Using the provider saved in this dashboard." : "Using the gateway’s Wrangler settings.";
   byId("provider-key-hint").textContent = saved
-    ? "The key is saved. Leave this field blank to keep it, or enter a replacement. Changing the host or port requires a key."
+    ? "Leave blank to keep the saved key. Enter a key when changing the host or port. Switching to Wrangler clears the dashboard pair."
     : "Enter the base URL and key together to use them for the next model call. The saved key is write-only.";
   byId("provider-wrangler").hidden = !saved;
   byId("provider-fields").disabled = false;

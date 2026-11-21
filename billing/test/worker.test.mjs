@@ -21,7 +21,8 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
     name:'merchant', ...billingModules, compatibilityDate:'2026-10-01',
     routes:['merchant.test/*'], access:{ aud:'local-billing-admin' },
     durableObjects:{ LEDGER:{className:'BillingLedger',useSQLite:true} }, r2Buckets:['STATE'],
-    bindings:{ETH_RPC_URL:'https://rpc.test', SOL_RPC_URL:'https://sol.test'},
+    bindings:{ETH_RPC_URL:'https://rpc.test', SOL_RPC_URL:'https://sol.test',
+      LLM_BASE_URL:'https://operator-default.test/v1/', LLM_API_KEY:'fixture-wrangler-key'},
     outboundService:async request => {
       const url = new URL(request.url)
       if (url.hostname === 'api.exchange.coinbase.com') {
@@ -114,7 +115,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
 
   await t.test('only the gateway can read a saved provider credential', async () => {
     const path = '/admin/api/provider', base = 'https://llm.test/team/v1'
-    const initial = {source:'wrangler', base_url:'', revision:0}
+    const initial = {source:'wrangler', base_url:'https://operator-default.test/v1', revision:0}
     const change = body => adminPost(path, body)
     const connection = async () => data(await gateway('/provider', {}))
     assert.deepEqual(await data(await adminGet(path)), initial)
@@ -125,6 +126,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
     assert.equal((await send('/provider', {}, customer)).status, 404)
     assert.equal((await adminPost(path, {revision:0, use_wrangler:true}, {origin:'https://another.test'})).status, 403)
     assert.equal((await change({revision:0, base_url:base})).status, 400)
+    assert.equal((await change({revision:0, base_url:initial.base_url})).status, 400)
     const key = 'fixture-key-one'
     for (const url of ['http://llm.test', 'https://user:pass@llm.test', base+'?', base+'#token', base+'\\extra']) {
       assert.equal((await change({revision:0, base_url:url, api_key:key})).status, 400)
