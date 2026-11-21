@@ -1,4 +1,4 @@
-import {activeSubscription, api, badge, busy, button, byId, element, empty, invoicePager, money, notice, number, subscription, table, usageExample, usd, when} from "./common.js";
+import {activeSubscription, api, badge, busy, button, byId, element, empty, invoicePager, invoiceStatus, money, notice, number, subscription, table, usageExample, usd, when} from "./common.js";
 
 const base = "/admin/api";
 const views = ["overview", "users", "settings", "deposits", "provider", "account"];
@@ -353,7 +353,7 @@ async function loadAccount(id, page = paymentPages.cursors) {
     const terms = row.product === "tokens" ? "Token top-up" : `Earlier plan · ${number(row.weekly_tokens)} tokens each week for ${number(row.weeks)} weeks.`;
     item.append(element("p", terms));
     if (row.tx) item.append(element("p", row.tx, "mono"));
-    return [when(row.created_at), row.usd == null ? "—" : usd(row.usd), tokens, `${row.amount} ${row.chain}`, row.status, item];
+    return [when(row.created_at), row.usd == null ? "—" : usd(row.usd), tokens, `${row.amount} ${row.chain}`, invoiceStatus(row.status), item];
   });
   byId("payments").replaceChildren(payments.length
     ? table(["Created", "Price (USD)", "Wallet tokens", "Payment amount", "Status", "Reference"], payments) : empty("This user has no payments."));

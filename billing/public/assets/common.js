@@ -65,6 +65,10 @@ export const number = (value) => quantity.format(value ?? 0);
 export const money = (value) => dollars.format(value ?? 0);
 export const when = (value) => value ? utc.format(new Date(value)) + " UTC" : "—";
 
+export function invoiceStatus(status) {
+  return {open: "Unpaid", expired: "Unpaid", confirming: "Confirming", paid: "Paid", refunded: "Refunded"}[status] ?? status;
+}
+
 export function empty(text) {
   return element("p", text, "empty");
 }

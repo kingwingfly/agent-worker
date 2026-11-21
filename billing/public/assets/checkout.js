@@ -1,4 +1,4 @@
-import {activeSubscription, api, badge, busy, button, byId, element, empty, invoicePager, money, notice, number, subscription, table, usageExample, usd, when} from "./common.js";
+import {activeSubscription, api, badge, busy, button, byId, element, empty, invoicePager, invoiceStatus, money, notice, number, subscription, table, usageExample, usd, when} from "./common.js";
 
 const networks = {ETH: "Ethereum", SOL: "Solana"};
 let identityVersion = 0;
@@ -87,6 +87,7 @@ async function publicPricing() {
     const {plan, chains} = await api("/api/pricing");
     retry.hidden = true;
     const whitelist = plan.admission_mode === "whitelist";
+    byId("login-approval").hidden = !whitelist;
     byId("pricing-intro").textContent = plan.require_payment ? "Buy tokens for chat or spend them on a monthly membership." : "";
     if (plan.access_mode === "closed") {
       offers.replaceChildren(element("h2", "Access is closed"), element("p", whitelist
@@ -109,6 +110,7 @@ async function publicPricing() {
     offers.replaceChildren(element("h2", "Pay as you go"), element("p", audience + starter), rateList(plan), element("p", usageExample(plan), "hint"),
       ...(membership ? [element("p", membership, "offer-plan")] : []), element("p", payment, "hint"));
   } catch {
+    byId("login-approval").hidden = true;
     offers.replaceChildren(element("h2", "Current prices"), element("p", "Pricing is temporarily unavailable. You can still sign in.", "muted"));
     retry.hidden = false;
   }
@@ -284,10 +286,7 @@ function displayAccount(data) {
   showPlan();
   const invoices = data.invoices.map(invoice => {
     if (settled(invoice)) saveTransfer(transferKey(data.id, invoice.id), null);
-    const expired = ["open", "expired"].includes(invoice.status) && invoice.expires_at <= Date.now();
-    const status = settled(invoice) ? badge("Paid", "good")
-      : invoice.status === "confirming" ? badge("Confirming")
-      : invoice.note ? badge("Check transfer", "alert") : expired ? badge("Quote expired") : badge(invoice.status);
+    const status = badge(invoiceStatus(invoice.status), settled(invoice) ? "good" : undefined);
     const details = button("View invoice", () => showInvoice(invoice));
     const price = invoice.usd == null ? `${invoice.amount} ${invoice.chain}` : usd(invoice.usd);
     const currency = invoice.chain === "XTR" ? "Telegram Stars (XTR)" : invoice.chain;
@@ -449,16 +448,17 @@ function showInvoice(invoice, focus = true) {
   field(details, "Exact payment amount", `${invoice.amount} ${invoice.chain}`, true);
   if (invoice.rate_usd != null) field(details, "Quoted exchange rate", `${money(invoice.rate_usd)} per ${invoice.chain}`);
   field(details, "Invoice ID", invoice.id, true);
+  field(details, "Payment status", invoiceStatus(invoice.status));
+  const expired = invoice.expires_at <= Date.now();
   if (settled(invoice) || !crypto) {
-    field(details, "Status", invoice.status);
     if (invoice.tx) field(details, "Transaction", invoice.tx, true);
     content.append(details);
-    if (!crypto && invoice.status === "open") content.append(element("p", salesPaused || !invoice.accepts_payment
-      ? "New purchases are paused." : "Complete this Telegram Stars payment in your private chat with the bot."));
+    if (!crypto && invoice.status === "open") content.append(element("p", salesPaused
+      ? "New purchases are paused." : expired ? "The payment window has closed. Send /topup in your private chat with the bot for a new Stars invoice."
+      : "Complete this Telegram Stars payment in your private chat with the bot."));
     return;
   }
 
-  const expired = invoice.expires_at <= Date.now();
   field(details, "Network", networks[invoice.chain] + " mainnet");
   field(details, "Recipient address", invoice.recipient, true);
   field(details, isEth ? "Transaction data (hex)" : "Transfer memo", invoice.reference, true);
@@ -467,10 +467,10 @@ function showInvoice(invoice, focus = true) {
   const enabled = !salesPaused && invoice.accepts_payment;
   const message = invoice.note || (invoice.status === "confirming"
     ? "Transaction ID submitted. Verification continues after you close checkout."
+    : expired
+    ? "The payment window has closed. Request a new quote before sending funds. If your transfer landed in time, you can still verify it below."
     : !enabled
     ? "Payments to this destination are paused. You can still verify a transfer that landed within the quote window."
-    : expired
-    ? "The transfer window has closed. You can still verify a transfer made within the quote window."
     : attempt !== null || invoice.tx
     ? "Check your wallet activity and verify the transfer you already sent using its transaction ID below."
     : `Send the exact native ${invoice.chain} amount to this address on ${networks[invoice.chain]} mainnet before the quote expires. Include the ${isEth ? "hex transaction data" : "memo"} exactly as shown and pay the network fee separately.`);

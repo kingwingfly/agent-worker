@@ -674,11 +674,12 @@ export class Ledger {
     const current = options[chain.toLowerCase() + '_recipient']
     const receiving = options.chains.includes(chain) && (chain === 'ETH' ? recipient.toLowerCase() === current.toLowerCase() : recipient === current)
     return { id, chain, amount, recipient, reference, weekly_tokens: weekly, weeks, created_at, expires_at,
-      accepts_payment: admitted && options.mode === 'paid' && (chain === 'XTR' || receiving),
+      accepts_payment: status === 'open' && row.next_check == null && now < expires_at
+        && admitted && options.mode === 'paid' && (chain === 'XTR' || receiving),
       product: row.tokens == null ? 'legacy_plan' : 'tokens', usd: row.usd_cents == null ? null : dollars(row.usd_cents),
       tokens: row.tokens, rate_usd: row.rate,
       tx: row.tx ?? row.submitted_tx ?? null, note: row.claim_error ?? null,
-      status: row.next_check != null ? 'confirming' : status === 'open' && expires_at < now ? 'expired' : status }
+      status: row.next_check != null ? 'confirming' : status }
   }
   users(q, offset, approval = '') {
     check(typeof q === 'string' && /^\d{0,16}$/.test(q), 'Search by Telegram user ID.')

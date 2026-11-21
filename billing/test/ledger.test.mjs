@@ -214,6 +214,23 @@ test('a fiat top-up locks the tokens, receiving address and exchange rate and ca
   assert.equal(nativeAmount('ETH',100,'3'),'0.333333333333333334')
   assert.equal(nativeAmount('SOL',100,'3'),'0.333333334')
 })
+test('unpaid invoices keep their payment status after the transfer window closes', t => {
+  const book = setup(t)
+  for (const chain of ['ETH', 'XTR']) {
+    const order = book.invoice(user, chain, now, '1.00', chain === 'ETH' ? '4000' : null)
+    const before = book.showOrder(order, order.expires_at - 1)
+    assert.equal(before.status, 'open')
+    assert.equal(before.accepts_payment, true)
+    for (const after of [book.payments(user, order.expires_at), book.detail(user, order.expires_at)]) {
+      const invoice = (after.invoices ?? after.payments).find(row => row.id === order.id)
+      assert.equal(invoice.status, 'open')
+      assert.equal(invoice.accepts_payment, false)
+    }
+    // A verified on-time transfer or Telegram receipt can settle later.
+    book.pay(order.id, user, 'verified-' + chain, order.expires_at + HOUR)
+    assert.equal(book.showOrder(book.order(order.id, user), order.expires_at + HOUR).status, 'paid')
+  }
+})
 test('a single wallet-funded subscription raises the same weekly allowance to 5× and retains usage on upgrade', t => {
   const book = setup(t)
   const terms=plan(book.settings()), key=crypto.randomUUID()

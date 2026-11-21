@@ -161,9 +161,11 @@ export class BillingLedger extends DurableObject {
         const [rate] = await Promise.all([existing ? null : spotRate(body.chain), checkPaymentNetwork(body.chain, this.env)])
         // Another checkout can submit or settle this invoice while the RPC is responding.
         const order = existing ? book.order(existing.id, user) : issue(Date.now(), rate)
-        const invoice = book.showOrder(order, Date.now())
+        const checkedAt = Date.now()
+        const invoice = book.showOrder(order, checkedAt)
         if (existing && invoice.status === 'open' && !invoice.tx) {
           book.checkMember(user)
+          check(checkedAt < invoice.expires_at, 'The payment window closed while checking the network. Request a new quote.', 409)
           check(invoice.accepts_payment, 'Payment settings changed. Refresh your account for current payment methods.', 409)
         }
         return json(invoice)
