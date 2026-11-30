@@ -7,7 +7,7 @@ description: Produce a PDF document (report, summary, letter, invoice) and deliv
 
 You write Markdown. A tool turns it into the PDF.
 
-1. Create the document as a Markdown file in the working directory `/work` with the Write tool (not with a shell command). Give it a short descriptive name such as `sales-report.md`. Use ordinary Markdown only:
+1. Create the document as a Markdown file in the working directory `/work` with the write tool (not with a shell command). Give it a short descriptive name such as `sales-report.md`. Use ordinary Markdown only:
 
    ```markdown
    # Title of the document

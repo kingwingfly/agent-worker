@@ -17,7 +17,7 @@ The tools of the `domain` server run on another machine. When one of them saves 
    mcp-file get '/home/mcp/files/-1001234567890_45_menu.pdf'
    ```
 
-   It saves the file in `/work/in/` and prints where, for example `saved /work/in/-1001234567890_45_menu.pdf`. Open that path with the Read tool. This works for images and PDFs too.
+   It saves the file in `/work/in/` and prints where, for example `saved /work/in/-1001234567890_45_menu.pdf`. Open that path with the read tool. This works for images and PDFs too.
 
    To give the file to the user:
 

@@ -36,7 +36,6 @@ With the optional billing Worker enabled, chat starts closed. Admins independent
 2. The session starts its container if needed, restores the previous files and transcript from R2, and opens a WebSocket to the runner.
 3. The runner hands the message to a persistent Pi session. The bot streams draft text and shows tool use in Telegram while the turn is running.
 4. Tools that need approval go through the runner’s loopback MCP service. The user can allow, remember or deny a request. The same channel delivers answers to `AskUserQuestion` back into the running turn.
-
 5. When the turn ends, the answer is sent, every file created or changed under `/work/out/` during the turn is delivered as a document, and the state is saved to R2. The container is stopped after `IDLE_TTL_SECS`.
 
 ### Conversations and going back
@@ -53,7 +52,7 @@ An alarm re-checks every 30 seconds while a turn is open, so an evicted Durable 
 
 ### Long conversations
 
-Pi saves its transcript with the workspace and compacts older messages as the context fills. Set `autoCompactWindow` in `containers/agent/settings.json` to the context supported by your model. The default is 128,000 tokens. On first use of a checkpoint from Pi, Pi imports user and assistant text from the active conversation branch. Previous tool calls stay in the original transcript and are never executed during import.
+Pi saves its transcript with the workspace and compacts older messages as the context fills. Set `autoCompactWindow` in `containers/agent/settings.json` to the context supported by your model. The default is 128,000 tokens. On first use of a legacy Claude Code checkpoint, Pi imports user and assistant text from the active conversation branch. Previous tool calls stay in the original transcript and are never executed during import.
 
 ### Effort
 
@@ -277,7 +276,7 @@ Nothing of the agent's is on Chromium's command line: the page is a file `md2pdf
 
 Chromium's own sandbox needs the kernel to let an ordinary user make namespaces, which a container often does not. `md2pdf` starts Chromium with it and, if that fails, again with `--no-sandbox`; what holds the page in then is the container.
 
-The image has Debian's `chromium-headless-shell` and not the whole browser. It is the same engine and prints the same PDF, in about a third of the memory: some 270 MB at its peak against 640 MB for a report of five pages. A container's memory is shared with Pi, which takes 300 to 450 MB of it, and `basic` is 1 GiB.
+The image has Debian's `chromium-headless-shell` and not the whole browser. It is the same engine and prints the same PDF, in about a third of the memory: some 270 MB at its peak against 640 MB for a report of five pages. A container's memory is shared with the runner and Pi, and `basic` is 1 GiB.
 
 Pictures are what would not fit. Chromium keeps every picture of a page in memory unpacked, at four bytes to the pixel, until the PDF is written: a report with thirty pictures from a chat took 930 MB. So `md2pdf` gives Chromium a smaller copy of any picture that has more pixels than paper can show (`fitted` in the script, with Pillow). A picture gets two million pixels at most, and less in a document of more than sixteen, because all of them share 32 million. That report then takes 400 MB, and its PDF is 4 MB and not 35. The copies are temporary and the files in `/work` are only read. A photograph stays a JPEG and is turned the way the camera was held; anything else becomes a PNG and keeps what can be seen through. A picture that cannot be read at all in the memory there is, one of more than 40 million pixels that is not a JPEG, is refused with a message for the agent.
 
@@ -319,7 +318,7 @@ To try a change without building the image, install Chromium or Chrome and Pytho
 - A permission prompt shows what is being approved, and all of it: a request too long for the message is attached as a file. The file of an output document is uploaded to Telegram under a boundary made up for that upload, so its content cannot add to the request.
 - As a guest the bot answers only people on the allow-list, wherever they summon it, and each of them in each chat has a session nobody else reaches. A guest's prompts are in a message the whole chat reads, commands and addresses included, and are answered by the person who summoned the bot alone: a press leads to the session of whoever pressed, which for anyone else is one that never asked. The message a summons replies to is handed to the agent, and it is text by whoever wrote it, like a web page: it can try to steer the agent, and the prompts are what stands in between. Files leave a guest's turn only towards the private chat of the person who asked.
 - `SESSION_TOKEN_SECRET` must be at least 16 characters and no secret may be empty; the Worker answers 500 to everything until that is so. A short signing key could be found by trying keys against a token, and an empty webhook secret is what a request without the header presents.
-- Nothing a failed model call says reaches a container or the chat. A gateway's error names its site and quotes the ids it knows the request by, and the SDK can include such an error into its answer word for word. So the `/llm` proxy rebuilds every error from its status and its kind (`crates/gateway/src/scrub.rs`): an error status, an `error` event inside a stream, and a status 200 whose body is an error or a page of the gateway's. It also drops every response header but the five that say what the body is and when to retry. The gateway's own words go to the Worker's log, with the chat they belong to, which is where to look when a user reports "The model service had an internal error". The bot, for its part, never shows this Worker's host, which Claude Code adds to some of its messages.
+- Nothing a failed model call says reaches a container or the chat. A gateway's error names its site and quotes the ids it knows the request by, and the SDK can include such an error into its answer word for word. So the `/llm` proxy rebuilds every error from its status and its kind (`crates/gateway/src/scrub.rs`): an error status, an `error` event inside a stream, and a status 200 whose body is an error or a page of the gateway's. It also drops every response header but the five that say what the body is and when to retry. The gateway's own words go to the Worker's log, with the chat they belong to, which is where to look when a user reports "The model service had an internal error". The bot, for its part, redacts this Worker's host from outgoing messages so network or SDK errors never expose the gateway's address.
 - What a successful model call returns is passed on as it is, ids and model name included. It is not shown in the chat, but it is in the transcript inside the container, which the agent can read.
 
 ## Upgrading Pi
