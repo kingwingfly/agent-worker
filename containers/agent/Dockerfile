@@ -45,7 +45,7 @@ COPY containers/agent/mcp-file /usr/local/bin/mcp-file
 COPY containers/agent/md2pdf/style.css containers/agent/md2pdf/test_md2pdf.py \
      /etc/agent/md2pdf/
 COPY skills/ /etc/agent/skills/
-COPY containers/agent/CLAUDE_agent.md /etc/agent/instructions.md
+COPY containers/agent/AGENT_agent.md /etc/agent/instructions.md
 RUN chmod -R u=rwX,go=rX /etc/agent /opt/agent-pi \
  && chmod 755 /usr/local/bin/md2pdf /usr/local/bin/mcp-file /opt/agent-pi/main.mjs \
  && ln -s /opt/agent-pi/main.mjs /usr/local/bin/agent-pi
