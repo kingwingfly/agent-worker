@@ -145,19 +145,19 @@ function showDeposits(data) {
     const details = byId(prefix + "-setup");
     details.replaceChildren();
     if (network.overridden) {
-      details.append(element("p", "Saved in the dashboard.", "hint"), button("Use Wrangler default", () => {
+      details.append(element("p", "Saved in the dashboard.", "hint"), button("Use config default", () => {
         field.value = network.default_address;
         field.dataset.inherit = "true";
-        notice("Save deposit addresses to use the Wrangler default for " + chain + ".");
+        notice("Save deposit addresses to use the config default for " + chain + ".");
       }));
-    } else if (field.value) details.append(element("p", "Using the Wrangler default.", "hint"));
+    } else if (field.value) details.append(element("p", "Using the config default.", "hint"));
     if (field.value && network.rpc_configured && !network.ready) details.append(element("p", "Enter a valid receiving address for this network.", "hint"));
     if (!network.rpc_configured) {
       const name = chain + "_RPC_URL";
       details.append(element("p", "Configure the mainnet RPC endpoint as a billing Worker secret.", "hint"),
-        element("code", `npx wrangler secret put ${name} -c billing/wrangler.toml`));
+        element("code", `npx cf workers secrets update ${name} --mode billing --type secret_text`));
       if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
-        details.append(element("p", `For this local server, set ${name} in billing/.dev.vars and restart Wrangler.`, "hint"));
+        details.append(element("p", `For this local server, set ${name} in .dev.vars.billing and restart cf dev.`, "hint"));
       }
     } else {
       details.append(element("p", chain + "_RPC_URL is configured.", "hint"));
@@ -203,27 +203,27 @@ function showProvider(data) {
   const saved = data.source === "dashboard";
   providerState = data;
   providerFields.preset.value = data.profile?.provider || "";
-  showModelFields(data.profile || data.wrangler_profile);
+  showModelFields(data.profile || data.config_profile);
   providerFields.base_url.value = data.base_url;
   providerFields.api_key.value = "";
-  byId("provider-source").textContent = (saved ? "Dashboard credentials." : "Wrangler credentials.") +
-    (data.profile ? " Dashboard model settings." : " Wrangler model settings." + (data.wrangler_profile ? " Current model is " + data.wrangler_profile.model + "." : ""));
+  byId("provider-source").textContent = (saved ? "Dashboard credentials." : "Deployment credentials.") +
+    (data.profile ? " Dashboard model settings." : " Deployment model settings." + (data.config_profile ? " Current model is " + data.config_profile.model + "." : ""));
   byId("provider-key-hint").textContent = saved
-    ? "Leave the key blank to keep it for this host and port. Use Wrangler settings clears all dashboard overrides."
-    : "Keep these fields unchanged to use Wrangler credentials, or enter a base URL and a write-only API key.";
-  byId("provider-wrangler").hidden = !saved && !data.profile;
+    ? "Leave the key blank to keep it for this host and port. Use deployment settings clears all dashboard overrides."
+    : "Keep these fields unchanged to use deployment credentials, or enter a base URL and a write-only API key.";
+  byId("provider-config").hidden = !saved && !data.profile;
   byId("provider-fields").disabled = false;
 }
 providerFields.preset.addEventListener("change", () => {
   const name = providerFields.preset.value;
   const preset = providerPresets[name];
-  const previous = providerState.profile || providerState.wrangler_profile;
+  const previous = providerState.profile || providerState.config_profile;
   if (!preset) {
     if (!name) {
       providerFields.base_url.value = providerState.base_url;
       providerFields.api_key.value = "";
     }
-    showModelFields(name ? previous : providerState.wrangler_profile);
+    showModelFields(name ? previous : providerState.config_profile);
     return;
   }
   const apiRoot = url => name === "deepseek" ? url : url.replace(/\/+$/, "").replace(/\/v1$/, "");
@@ -238,9 +238,9 @@ providerForm.addEventListener("submit", async event => {
   const fields = byId("provider-fields");
   if (fields.disabled) return;
   const version = viewVersion;
-  const reset = event.submitter === byId("provider-wrangler");
+  const reset = event.submitter === byId("provider-config");
   const payload = {revision: providerState.revision};
-  if (reset) payload.use_wrangler = true;
+  if (reset) payload.use_config = true;
   else {
     payload.profile = providerFields.preset.value ? {
       provider: providerFields.preset.value,
@@ -261,7 +261,7 @@ providerForm.addEventListener("submit", async event => {
     const data = await api(base + "/provider", payload);
     if (version !== viewVersion) return;
     showProvider(data);
-    notice(reset ? "The gateway will use Wrangler settings." : "Provider saved. New chat turns use these model settings.");
+    notice(reset ? "The gateway will use deployment settings." : "Provider saved. New chat turns use these model settings.");
   } catch (error) {
     if (version === viewVersion) notice(error.message, true);
   } finally {

@@ -9,7 +9,7 @@
 # under MCP_FRONT_FILES_DIR. The build context is the repository root.
 #
 # Copy no credential in here: whoever can pull the image would have it. Make it a Worker
-# secret and name it in MCP_CONTAINER_ENV (wrangler.toml), and it arrives in the server's
+# secret and name it in MCP_CONTAINER_ENV (cloudflare.config.ts), and it arrives in the server's
 # environment when the container starts.
 
 FROM rust:1-bookworm AS build

@@ -13,7 +13,7 @@ use worker::{
 
 use crate::platform::error;
 
-/// The named image key configured under `[containers.images.<name>]` in `wrangler.toml`.
+/// The named image key configured under `containers[].images.<name>` in `cloudflare.config.ts`.
 pub const BASE_IMAGE: &str = "base";
 
 #[wasm_bindgen]
