@@ -84,10 +84,6 @@ export default defineConfig(({ mode }) => {
           storage: "sqlite",
           container: mcpContainer,
         }),
-        // Durable Object container scheduling requires replacement DO classes/namespaces.
-        // Dropping the legacy classes discards their old SQLite session state.
-        SessionDO: exports.durableObject({ state: "deleted" }),
-        McpHostDO: exports.durableObject({ state: "deleted" }),
       },
       env: {
         // Secrets, set with `cf workers secrets update <NAME> --type secret_text --text ...`
