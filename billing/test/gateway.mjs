@@ -1,4 +1,4 @@
-// Run after worker-build. Exercise the compiled Rust gateway, SessionDO and real billing binding together.
+// Run after worker-build. Exercise the compiled Rust gateway, AgentSessionDO and real billing binding together.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
@@ -25,7 +25,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   const gateway = enabled => ({
     name:enabled?'paid':'free', compatibilityDate:'2026-10-01', modulesRoot:build,
     modules:[{type:'ESModule',path:build+'index.js'},{type:'CompiledWasm',path:build+'index_bg.wasm'}],
-    durableObjects:{SESSION:{className:'SessionDO',useSQLite:true}},r2Buckets:{STATE:'gateway-state'},
+    durableObjects:{SESSION:{className:'AgentSessionDO',useSQLite:true}},r2Buckets:{STATE:'gateway-state'},
     serviceBindings:enabled?{BILLING:{name:'merchant',entrypoint:'GatewayBilling'}}:{},outboundService:'upstreams',
     bindings:{BILLING_ENABLED:String(enabled),ALLOWED_TG_USERS:enabled?'999':'*',PUBLIC_ORIGIN:'https://agent.test',LLM_BASE_URL:'https://model.test',
       MODEL:'large',SMALL_MODEL:'small',LLM_API_KEY:'test-model-key',TELEGRAM_API_BASE:'https://tg.test',TELEGRAM_BOT_TOKEN:'test-bot',
@@ -239,7 +239,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   await webhook(paid,message('/unsubscribe'))
   assert.equal((await readAccount()).subscriptions[0].auto_renew,false)
 
-  // The compiled SessionDO reports this completed turn and writes the runner's file to the shared R2 bucket.
+  // The compiled AgentSessionDO reports this completed turn and writes the runner's file to the shared R2 bucket.
   assert.equal((await webhook(paid,message('build a report'))).status,200)
   const admin=path=>mf.dispatchFetch('https://bill.test'+path)
   let turn

@@ -74,6 +74,43 @@ pub struct ProviderOverride {
     pub profile: Option<ModelProfile>,
 }
 
+/// Hardware tier passed to `ctx.container.start({ instance })` under Durable Object
+/// container scheduling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerInstance {
+    Lite,
+    Basic,
+    Standard1,
+    Standard2,
+    Standard3,
+    Standard4,
+}
+
+impl ContainerInstance {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "lite" => Some(Self::Lite),
+            "basic" => Some(Self::Basic),
+            "standard-1" => Some(Self::Standard1),
+            "standard-2" => Some(Self::Standard2),
+            "standard-3" => Some(Self::Standard3),
+            "standard-4" => Some(Self::Standard4),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lite => "lite",
+            Self::Basic => "basic",
+            Self::Standard1 => "standard-1",
+            Self::Standard2 => "standard-2",
+            Self::Standard3 => "standard-3",
+            Self::Standard4 => "standard-4",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     /// Explicit container callback origin, or the origin of an authenticated Telegram update.
@@ -97,6 +134,10 @@ pub struct Config {
     /// Fresh (non cache-read) tokens a chat may use per UTC day. Zero means unlimited.
     pub daily_token_budget: u64,
     pub mcp_idle_ttl_ms: u64,
+    /// Instance tier for per-session agent containers (`AGENT_INSTANCE_TYPE`).
+    pub agent_instance_type: ContainerInstance,
+    /// Instance tier for the shared MCP container (`MCP_INSTANCE_TYPE`).
+    pub mcp_instance_type: ContainerInstance,
     /// Names of this Worker's secrets or variables the MCP container is started with, as
     /// environment variables of the same name: the MCP server's own credentials, which an
     /// image would hand to whoever can pull it. Only the names are kept here.
@@ -157,6 +198,26 @@ fn configured_callbacks_must_be_bare_origins() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn container_instance_types_match_runtime_tiers() {
+    for (raw, expected) in [
+        ("lite", ContainerInstance::Lite),
+        (" basic ", ContainerInstance::Basic),
+        ("standard-1", ContainerInstance::Standard1),
+        ("standard-2", ContainerInstance::Standard2),
+        ("standard-3", ContainerInstance::Standard3),
+        ("standard-4", ContainerInstance::Standard4),
+    ] {
+        let parsed = ContainerInstance::parse(raw).unwrap();
+        assert_eq!(parsed, expected);
+        assert_eq!(parsed.as_str(), raw.trim());
+    }
+    for invalid in ["", "dev", "standard", "standard-5", "BASIC"] {
+        assert_eq!(ContainerInstance::parse(invalid), None);
+    }
+}
+
 /// The shortest key session tokens may be signed with. Whoever holds a token can try
 /// keys against its signature for as long as they like, so a short one would let them
 /// sign tokens for other chats.
@@ -205,6 +266,18 @@ fn seconds(env: &Env, name: &str, default: u64) -> Result<u64> {
             .map(|seconds| seconds * 1000)
             .map_err(|_| error(format!("variable {name} is not a number of seconds"))),
         None => Ok(default * 1000),
+    }
+}
+
+fn instance_type(env: &Env, name: &str, default: ContainerInstance) -> Result<ContainerInstance> {
+    match var(env, name) {
+        Some(value) => ContainerInstance::parse(&value).ok_or_else(|| {
+            error(format!(
+                "{name} must be lite, basic, standard-1, standard-2, standard-3 or standard-4, \
+                 not {value}"
+            ))
+        }),
+        None => Ok(default),
     }
 }
 
@@ -270,6 +343,12 @@ impl Config {
                 None => 0,
             },
             mcp_idle_ttl_ms: seconds(env, "MCP_IDLE_TTL_SECS", 900)?,
+            agent_instance_type: instance_type(
+                env,
+                "AGENT_INSTANCE_TYPE",
+                ContainerInstance::Basic,
+            )?,
+            mcp_instance_type: instance_type(env, "MCP_INSTANCE_TYPE", ContainerInstance::Lite)?,
             mcp_container_env: var(env, "MCP_CONTAINER_ENV")
                 .map(|names| {
                     names

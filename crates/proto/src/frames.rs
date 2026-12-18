@@ -1,4 +1,4 @@
-//! JSON frames exchanged over the WebSocket between a `SessionDO` and its runner.
+//! JSON frames exchanged over the WebSocket between an `AgentSessionDO` and its runner.
 //!
 //! Frames the runner emits carry a monotonically increasing `seq`. The runner keeps them
 //! buffered until the Durable Object acknowledges them, so a Durable Object that was

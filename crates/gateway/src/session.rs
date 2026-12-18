@@ -438,11 +438,11 @@ struct Inner {
 }
 
 #[durable_object]
-pub struct SessionDO {
+pub struct AgentSessionDO {
     inner: Rc<Inner>,
 }
 
-impl DurableObject for SessionDO {
+impl DurableObject for AgentSessionDO {
     fn new(state: State, env: Env) -> Self {
         let store = Store::open(state.storage().sql()).expect_throw("opening session storage");
         let session = store.load(SESSION_KEY).ok().flatten().unwrap_or_default();
@@ -547,7 +547,7 @@ impl Inner {
         self.state
             .container()
             .map(Host::Container)
-            .ok_or_else(|| error("SessionDO has no container"))
+            .ok_or_else(|| error("AgentSessionDO has no container"))
     }
 
     /// Why a request that came with a valid session token is turned away, if it is: the
@@ -1409,7 +1409,12 @@ impl Inner {
         if let Some(model) = &cfg.model_profile.small_model {
             vars.push((runner_env::SMALL_MODEL, model));
         }
-        container_ext::start(container, &vars)?;
+        container_ext::start(
+            container,
+            container_ext::BASE_IMAGE,
+            cfg.agent_instance_type.as_str(),
+            &vars,
+        )?;
 
         // Two UUIDs give 244 random bits, well over the runner's minimum length.
         let secret = format!("{}{}", random_uuid(), random_uuid());
@@ -2559,7 +2564,7 @@ impl Inner {
 
     // ----- The alarm -----
 
-    /// An error returned from here makes [`SessionDO::alarm`] set the alarm again, so
+    /// An error returned from here makes [`AgentSessionDO::alarm`] set the alarm again, so
     /// every early return is a retry, not an end.
     async fn on_alarm(self: &Rc<Self>) -> Result<()> {
         let cfg = self.cfg()?;

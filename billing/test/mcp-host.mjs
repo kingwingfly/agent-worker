@@ -6,13 +6,21 @@ import { fileURLToPath } from 'node:url'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
 
 const build = fileURLToPath(new URL('../../crates/gateway/build/', import.meta.url))
+const testImageRef = 'registry.cloudflare.com/test/mcp@sha256:' + '1'.repeat(64)
 const worker = `
-  import { McpHostDO as Host } from './index.js'
-  export class McpHostDO extends Host {
+  import { McpContainerDO as Host } from './index.js'
+  export class McpContainerDO extends Host {
     constructor(ctx, env) {
+      const expectedImage = ${JSON.stringify(testImageRef)}
       const container = {
         running: false,
-        start() { this.running = true },
+        images: { base: expectedImage },
+        start(options) {
+          if (options?.image !== expectedImage) throw new Error('unexpected MCP image: ' + options?.image)
+          if (options?.instance !== (env.EXPECTED_INSTANCE || 'lite')) throw new Error('unexpected MCP instance: ' + options?.instance)
+          if (options?.enableInternet !== true) throw new Error('expected outbound internet access')
+          this.running = true
+        },
         destroy() { this.running = false },
         getTcpPort(port) {
           if (port !== 8080) throw new Error('unexpected MCP port')
@@ -31,7 +39,7 @@ const worker = `
   } }
 `
 
-function gateway(t, port) {
+function gateway(t, port, extraBindings = {}) {
   const mf = new Miniflare(convertV4MiniflareOptions({
     compatibilityDate: '2026-10-01', modulesRoot: build,
     modules: [
@@ -39,9 +47,9 @@ function gateway(t, port) {
       { type: 'ESModule', path: build + 'index.js' },
       { type: 'CompiledWasm', path: build + 'index_bg.wasm' },
     ],
-    durableObjects: { MCP_HOST: { className: 'McpHostDO', useSQLite: true } },
+    durableObjects: { MCP_HOST: { className: 'McpContainerDO', useSQLite: true } },
     serviceBindings: { PORT: port },
-    bindings: { TELEGRAM_BOT_TOKEN: 'test', TELEGRAM_WEBHOOK_SECRET: 'test', SESSION_TOKEN_SECRET: 'local-test-session-key' },
+    bindings: { TELEGRAM_BOT_TOKEN: 'test', TELEGRAM_WEBHOOK_SECRET: 'test', SESSION_TOKEN_SECRET: 'local-test-session-key', ...extraBindings },
   }))
   t.after(() => mf.dispose())
   return mf
@@ -169,4 +177,14 @@ test('a cold MCP host returns 503 by its startup deadline and can recover on the
   healthy = true
   assert.equal(await (await call(mf)).text(), 'recovered')
   assert.equal(calls, 1)
+})
+
+test('MCP_INSTANCE_TYPE selects the hardware tier passed to container.start', { timeout: 15_000 }, async t => {
+  const mf = gateway(t, async req => {
+    const { id, method } = await req.json()
+    if (method === 'initialize') return result(id, init())
+    if (method === 'notifications/initialized') return ack()
+    return new Response('ok')
+  }, { MCP_INSTANCE_TYPE: 'standard-1', EXPECTED_INSTANCE: 'standard-1' })
+  assert.equal((await warm(mf)).status, 200)
 })

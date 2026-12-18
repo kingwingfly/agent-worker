@@ -17,7 +17,7 @@ const image = process.env.AGENT_TEST_IMAGE
 const post = (body, headers = {}) => ({method:'POST', headers:{'content-type':'application/json', ...headers}, body:JSON.stringify(body)})
 
 // Bind each runner listener to an unused host loopback port. The packaged agent calls
-// the same local gateway URL Telegram used, with the token minted by the real SessionDO.
+// the same local gateway URL Telegram used, with the token minted by the real AgentSessionDO.
 async function localPort() {
   const server = createServer().listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -26,14 +26,16 @@ async function localPort() {
   return port
 }
 
+const testImageRef = 'registry.cloudflare.com/test/agent@sha256:' + '0'.repeat(64)
 const bridge = `
-  import Gateway, {SessionDO as Session} from './index.js'
+  import Gateway, {AgentSessionDO as Session} from './index.js'
   export default Gateway
-  export class SessionDO extends Session {
+  export class AgentSessionDO extends Session {
     constructor(ctx, env) {
       let launch
       const container = {
         running: false,
+        images: { base: ${JSON.stringify(testImageRef)} },
         start(options) {
           this.running = true
           launch = env.ENGINE.fetch('http://engine/start', {method:'POST', body:JSON.stringify(options)})
@@ -68,7 +70,9 @@ test('the deployed runner launches Pi and completes Telegram chats through its a
   const engine = async req => {
     if (new URL(req.url).pathname === '/stop') await stop()
     else {
-      const {env, enableInternet} = await req.json()
+      const {image: startImage, instance, env, enableInternet} = await req.json()
+      assert.equal(startImage, testImageRef)
+      assert.equal(instance, 'basic')
       assert.equal(enableInternet, true)
       assert.equal(env.AGENT_MODEL_FROM_GATEWAY, 'true')
       assert.ok(env.AGENT_SESSION_TOKEN)
@@ -111,7 +115,7 @@ test('the deployed runner launches Pi and completes Telegram chats through its a
     {name:'gateway',compatibilityDate:'2026-10-01',modulesRoot:build,
       modules:[{type:'ESModule',path:build+'container-test.js',contents:bridge},{type:'ESModule',path:build+'index.js'},
         {type:'CompiledWasm',path:build+'index_bg.wasm'}],
-      durableObjects:{SESSION:{className:'SessionDO',useSQLite:true}},r2Buckets:['STATE'],outboundService:'outbound',
+      durableObjects:{SESSION:{className:'AgentSessionDO',useSQLite:true}},r2Buckets:['STATE'],outboundService:'outbound',
       serviceBindings:{BILLING:{name:'merchant',entrypoint:'GatewayBilling'},ENGINE:engine},
       bindings:{BILLING_ENABLED:'true',SESSION_TOKEN_SECRET:'local-container-test-signing-key',TELEGRAM_WEBHOOK_SECRET:'local-hook',
         TELEGRAM_API_BASE:'https://telegram.test',TELEGRAM_BOT_TOKEN:'mock',DEV_MCP_URL:'https://mcp.test',

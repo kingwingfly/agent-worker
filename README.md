@@ -4,13 +4,13 @@ A hosted agent: people chat with a Telegram bot, and the [Pi SDK](https://docs.p
 
 ```
 Telegram ──webhook──▶ Worker
-                        ├─ /tg/webhook ─▶ SessionDO (one per chat) ──WebSocket──▶ agent container
-                        │                   SQLite: session, open prompts,          runner
-                        │                   usage. R2: state, output files            └─ Pi
-                        ├─ /llm/*  ◀───── model calls, with a session token ───────────────┘   │
-                        │     └─▶ your LLM gateway (real key added here)                       │
-                        └─ /mcp, /file ◀─ MCP calls and file downloads, with a session token ──┘
-                              └─▶ McpHostDO ──▶ MCP container (shared by all chats)
+                        ├─ /tg/webhook ─▶ AgentSessionDO (one per chat) ─WebSocket─▶ agent container
+                        │                   SQLite: session, open prompts,             runner
+                        │                   usage. R2: state, output files               └─ Pi
+                        ├─ /llm/*  ◀───── model calls, with a session token ──────────────────┘   │
+                        │     └─▶ your LLM gateway (real key added here)                          │
+                        └─ /mcp, /file ◀─ MCP calls and file downloads, with a session token ─────┘
+                              └─▶ McpContainerDO ──▶ MCP container (shared by all chats)
                                                   mcp-front ─┬─▶ the MCP server
                                                              └─▶ a file server
 ```
@@ -19,7 +19,7 @@ Telegram ──webhook──▶ Worker
 |---|---|
 | `crates/proto` | Types shared by both sides: WebSocket frames, session tokens |
 | `crates/runner` | Runs in the agent container. Launches Pi, relays its output, turns permission prompts into remote requests, packs up state |
-| `crates/gateway` | The Worker: Telegram webhook, `/llm` and `/mcp` proxies, `SessionDO`, `McpHostDO` |
+| `crates/gateway` | The Worker: Telegram webhook, `/llm` and `/mcp` proxies, `AgentSessionDO`, `McpContainerDO` |
 | `crates/mcp-front` | Runs in the MCP container, in front of the MCP server: starts it, serves the files it saves, and routes requests between the two |
 | `crates/mcp-example` | Placeholder MCP server so the stack deploys before yours is wired in |
 | `containers/agent` | Agent image: runner, pinned Pi SDK, `md2pdf`, `mcp-file`, permission policy, system prompt |
@@ -32,7 +32,7 @@ With the optional billing Worker enabled, chat starts closed. Admins independent
 
 ## How a message is handled
 
-1. Telegram calls `/tg/webhook`. The Worker checks the webhook secret and the user allow-list and hands the update to the chat's `SessionDO`.
+1. Telegram calls `/tg/webhook`. The Worker checks the webhook secret and the user allow-list and hands the update to the chat's `AgentSessionDO`.
 2. The session starts its container if needed, restores the previous files and transcript from R2, and opens a WebSocket to the runner.
 3. The runner hands the message to a persistent Pi session. The bot streams draft text and shows tool use in Telegram while the turn is running.
 4. Tools that need approval go through the runner’s loopback MCP service. The user can allow, remember or deny a request. The same channel delivers answers to `AskUserQuestion` back into the running turn.
@@ -280,7 +280,7 @@ The image has Debian's `chromium-headless-shell` and not the whole browser. It i
 
 Pictures are what would not fit. Chromium keeps every picture of a page in memory unpacked, at four bytes to the pixel, until the PDF is written: a report with thirty pictures from a chat took 930 MB. So `md2pdf` gives Chromium a smaller copy of any picture that has more pixels than paper can show (`fitted` in the script, with Pillow). A picture gets two million pixels at most, and less in a document of more than sixteen, because all of them share 32 million. That report then takes 400 MB, and its PDF is 4 MB and not 35. The copies are temporary and the files in `/work` are only read. A photograph stays a JPEG and is turned the way the camera was held; anything else becomes a PNG and keeps what can be seen through. A picture that cannot be read at all in the memory there is, one of more than 40 million pixels that is not a JPEG, is refused with a message for the agent.
 
-What is left is the text, at some 3 MB for a page of tables: 270 MB for five pages and 460 MB for seventy. A report of well over a hundred pages is therefore where `basic` ends; `instance_type = "standard-1"` in `wrangler.toml` has 4 GiB. Should memory run out all the same, Chromium has marked its renderer as the first process for the kernel to end, and `md2pdf` then tells the agent that the PDF could not be made. These numbers were measured with Debian's packages in a container on a desktop machine, where nothing limits its memory, not on Cloudflare.
+What is left is the text, at some 3 MB for a page of tables: 270 MB for five pages and 460 MB for seventy. A report of well over a hundred pages is therefore where `basic` ends; `AGENT_INSTANCE_TYPE = "standard-1"` in `wrangler.toml` has 4 GiB. Should memory run out all the same, Chromium has marked its renderer as the first process for the kernel to end, and `md2pdf` then tells the agent that the PDF could not be made. These numbers were measured with Debian's packages in a container on a desktop machine, where nothing limits its memory, not on Cloudflare.
 
 The PDF tool allows 300 seconds per document. Pi gives a standalone PDF command 330 seconds, including startup and cleanup. The user can stop a running turn with `/stop`.
 
@@ -304,6 +304,8 @@ To try a change without building the image, install Chromium or Chrome and Pytho
 | `DAILY_TOKEN_BUDGET` | 0 (off) | Fresh tokens per session per UTC day, counted at the `/llm` proxy from what each model call reports. Checked when a message arrives and before every model call, so a turn that uses it up ends there. A session is a chat, or one person's summons of the bot as a guest in one chat, so someone who summons it in several chats has this much in each |
 | `BILLING_ENABLED` | false | Enable the optional billing Worker through the `BILLING` service binding |
 | `MCP_IDLE_TTL_SECS` | 900 | Idle time before the MCP container stops |
+| `AGENT_INSTANCE_TYPE` | `basic` | Container instance tier for per-session agent containers (`lite`, `basic`, `standard-1`..`standard-4`) |
+| `MCP_INSTANCE_TYPE` | `lite` | Container instance tier for the shared MCP container (`lite`, `basic`, `standard-1`..`standard-4`) |
 | `MCP_CONTAINER_ENV` | none | Comma separated names of secrets or variables the MCP container is started with (see "Your MCP server") |
 
 ## Security model

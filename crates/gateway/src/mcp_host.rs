@@ -31,7 +31,7 @@ const BUSY_RECHECK_MS: u64 = 60_000;
 type Probe = Shared<LocalBoxFuture<'static, std::result::Result<(), String>>>;
 
 #[durable_object]
-pub struct McpHostDO {
+pub struct McpContainerDO {
     state: Rc<State>,
     env: Env,
     /// Concurrent callers share the cold probe. Its successful result is cached.
@@ -40,7 +40,7 @@ pub struct McpHostDO {
     in_flight: Cell<u32>,
 }
 
-impl McpHostDO {
+impl McpContainerDO {
     fn forget(&self, probe: &Probe) {
         if self
             .probe
@@ -56,7 +56,7 @@ impl McpHostDO {
         let container = self
             .state
             .container()
-            .ok_or_else(|| error("McpHostDO has no container"))?;
+            .ok_or_else(|| error("McpContainerDO has no container"))?;
         if !container.running() {
             self.probe.take();
             // Read at every start, so a secret that was changed is in the next container.
@@ -67,7 +67,12 @@ impl McpHostDO {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_str()))
                 .collect();
-            container_ext::start(&container, &vars)?;
+            container_ext::start(
+                &container,
+                container_ext::BASE_IMAGE,
+                cfg.mcp_instance_type.as_str(),
+                &vars,
+            )?;
         }
         let port = container.get_tcp_port(MCP_PORT)?;
         let probe = self
@@ -115,7 +120,7 @@ impl McpHostDO {
     }
 }
 
-impl DurableObject for McpHostDO {
+impl DurableObject for McpContainerDO {
     fn new(state: State, env: Env) -> Self {
         Self {
             state: Rc::new(state),

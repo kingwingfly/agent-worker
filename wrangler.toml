@@ -55,6 +55,10 @@ TURN_TIMEOUT_SECS = "1800"
 # or one user's summons of the bot as a guest in one chat.
 DAILY_TOKEN_BUDGET = "0"
 MCP_IDLE_TTL_SECS = "900"
+# Hardware tiers passed to `ctx.container.start()`. Valid values are "lite", "basic",
+# "standard-1", "standard-2", "standard-3" and "standard-4".
+AGENT_INSTANCE_TYPE = "basic"
+MCP_INSTANCE_TYPE = "lite"
 # Enable only after deploying billing/wrangler.toml and binding GatewayBilling below.
 BILLING_ENABLED = "false"
 # Names of secrets (or variables) the MCP container is started with, comma separated:
@@ -63,33 +67,41 @@ MCP_CONTAINER_ENV = ""
 
 [[durable_objects.bindings]]
 name = "SESSION"
-class_name = "SessionDO"
+class_name = "AgentSessionDO"
 
 [[durable_objects.bindings]]
 name = "MCP_HOST"
-class_name = "McpHostDO"
+class_name = "McpContainerDO"
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["SessionDO", "McpHostDO"]
 
+# Durable Object container scheduling requires replacement DO classes/namespaces.
+# Dropping the legacy classes discards their old SQLite session state.
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["AgentSessionDO", "McpContainerDO"]
+deleted_classes = ["SessionDO", "McpHostDO"]
+
 # One agent container per session with a turn in progress or just finished: per chat,
-# and per user who summons the bot as a guest in a chat. max_instances caps how many run
-# at once.
+# and per user who summons the bot as a guest in a chat.
 [[containers]]
-class_name = "SessionDO"
-image = "./containers/agent/Dockerfile"
-image_build_context = "."
-instance_type = "basic"
-max_instances = 20
+class_name = "AgentSessionDO"
+scheduling_policy = "durable_object"
+
+[containers.images.base]
+dockerfile = "./containers/agent/Dockerfile"
+build_context = "."
 
 # The MCP server every agent shares.
 [[containers]]
-class_name = "McpHostDO"
-image = "./containers/mcp/Dockerfile"
-image_build_context = "."
-instance_type = "lite"
-max_instances = 1
+class_name = "McpContainerDO"
+scheduling_policy = "durable_object"
+
+[containers.images.base]
+dockerfile = "./containers/mcp/Dockerfile"
+build_context = "."
 
 # Session state archives and the files agents produce.
 [[r2_buckets]]

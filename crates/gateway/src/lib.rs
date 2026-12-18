@@ -1,6 +1,6 @@
 //! The Cloudflare Worker in front of everything.
 //!
-//! - `POST /tg/webhook` takes Telegram updates and hands each to its chat's `SessionDO`.
+//! - `POST /tg/webhook` takes Telegram updates and hands each to its chat's `AgentSessionDO`.
 //! - `/llm/*`, `/mcp` and `/file` are what agent containers call; see [`proxy`].
 //!
 //! Everything is built for the host as well as for wasm32, so editors and `cargo test`
