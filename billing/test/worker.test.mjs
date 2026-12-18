@@ -22,7 +22,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
     routes:['merchant.test/*'], access:{ aud:'local-billing-admin' },
     durableObjects:{ LEDGER:{className:'BillingLedger',useSQLite:true} }, r2Buckets:['STATE'],
     bindings:{ETH_RPC_URL:'https://rpc.test', SOL_RPC_URL:'https://sol.test',
-      LLM_BASE_URL:'https://operator-default.test/v1/', LLM_API_KEY:'fixture-wrangler-key'},
+      LLM_BASE_URL:'https://operator-default.test/v1/', LLM_API_KEY:'fixture-config-key'},
     outboundService:async request => {
       const url = new URL(request.url)
       if (url.hostname === 'api.exchange.coinbase.com') {
@@ -115,16 +115,16 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
 
   await t.test('only the gateway can read a saved provider credential', async () => {
     const path = '/admin/api/provider', base = 'https://llm.test/team/v1'
-    const initial = {source:'wrangler', base_url:'https://operator-default.test/v1', revision:0}
+    const initial = {source:'config', base_url:'https://operator-default.test/v1', revision:0}
     const change = body => adminPost(path, body)
     const connection = async () => data(await gateway('/provider', {}))
     assert.deepEqual(await data(await adminGet(path)), initial)
     assert.equal(await connection(), null)
     assert.equal((await get(path, customer)).status, 403)
-    assert.equal((await send(path, {revision:0, use_wrangler:true}, customer)).status, 403)
+    assert.equal((await send(path, {revision:0, use_config:true}, customer)).status, 403)
     assert.equal((await send('/internal/provider', {}, customer)).status, 404)
     assert.equal((await send('/provider', {}, customer)).status, 404)
-    assert.equal((await adminPost(path, {revision:0, use_wrangler:true}, {origin:'https://another.test'})).status, 403)
+    assert.equal((await adminPost(path, {revision:0, use_config:true}, {origin:'https://another.test'})).status, 403)
     assert.equal((await change({revision:0, base_url:base})).status, 400)
     assert.equal((await change({revision:0, base_url:initial.base_url})).status, 400)
     const key = 'fixture-key-one'
@@ -142,7 +142,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
       assert.equal((await response.text()).includes(key), false)
     }
     assert.equal((await change({revision:1, base_url:'https://llm.test:8443', api_key:''})).status, 400)
-    assert.equal((await change({revision:0, use_wrangler:true})).status, 409)
+    assert.equal((await change({revision:0, use_config:true})).status, 409)
     assert.deepEqual(await connection(), {base_url:base, api_key:key})
     const otherPath = 'https://llm.test/new'
     await data(await change({revision:1, base_url:otherPath, api_key:''}))
@@ -150,7 +150,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
     const rotated = await data(await change({revision:2, base_url:'https://other.test', api_key:'fixture-key-two'}))
     assert.deepEqual(rotated, {source:'dashboard', base_url:'https://other.test', revision:3})
     assert.equal((await connection()).api_key, 'fixture-key-two')
-    assert.deepEqual(await data(await change({revision:3, use_wrangler:true})), {...initial, revision:4})
+    assert.deepEqual(await data(await change({revision:3, use_config:true})), {...initial, revision:4})
     assert.equal(await connection(), null)
     assert.equal((await change({revision:0, base_url:base, api_key:key})).status, 409)
     const profile = {provider:'deepseek', api_format:'openai-completions', auth_style:'bearer', model:'vendor/model:latest', small_model:''}
@@ -169,7 +169,7 @@ test('Worker authority boundaries, verified checkout, concurrent claims, and sco
     await data(await change({revision:6, profile:null}))
     assert.deepEqual(await runtime(), {base_url:base, api_key:key})
     await data(await change({revision:7, profile}))
-    assert.deepEqual(await data(await change({revision:8, use_wrangler:true})), {...initial, revision:9})
+    assert.deepEqual(await data(await change({revision:8, use_config:true})), {...initial, revision:9})
     assert.equal(await runtime(),null)
   })
 

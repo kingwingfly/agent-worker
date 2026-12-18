@@ -122,7 +122,7 @@ pub struct Config {
     pub registered_webhook: Option<String>,
     /// Key for signing session tokens.
     pub token_secret: String,
-    /// The Wrangler fallback is usable only when both bindings are present.
+    /// The deployment-config fallback is usable only when both bindings are present.
     pub model_provider: Option<ModelProvider>,
     pub model_profile: ModelProfile,
     pub allowed_users: AllowedUsers,

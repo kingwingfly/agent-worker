@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
-// Use the same module types as Wrangler's billing configuration.
+// Use the same module types as the billing Worker configuration.
 export const billingModules = {
   modulesRoot: root,
   modules: [

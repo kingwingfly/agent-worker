@@ -97,13 +97,13 @@ export class Ledger {
     const row = this.one('SELECT base_url,revision FROM model_provider WHERE id=1')
     const profile = this.providerProfile()
     const status = {
-      source: row?.base_url ? 'dashboard' : 'wrangler',
+      source: row?.base_url ? 'dashboard' : 'config',
       base_url: row?.base_url ?? providerBase(this.env.LLM_BASE_URL) ?? '',
       revision: row?.revision ?? 0,
     }
     if (profile) status.profile = profile
-    // Only a combined deployment can see the gateway's Wrangler model settings.
-    if (this.env.MODEL) status.wrangler_profile = {
+    // Only a combined deployment can see the gateway's deployment-config model settings.
+    if (this.env.MODEL) status.config_profile = {
       provider: 'custom',
       api_format: this.env.LLM_API_FORMAT || 'anthropic-messages',
       auth_style: this.env.LLM_AUTH_STYLE || 'bearer',
@@ -124,8 +124,8 @@ export class Ledger {
     check(body.revision === current.revision, 'Provider settings changed. Reload the page before saving.', 409)
     let connection = this.providerConnection()
     const changesCredentials = body.base_url !== undefined || body.api_key !== undefined
-    if (body.use_wrangler === true) {
-      check(!changesCredentials && body.profile === undefined, 'Choose either dashboard settings or Wrangler settings.')
+    if (body.use_config === true) {
+      check(!changesCredentials && body.profile === undefined, 'Choose either dashboard settings or deployment settings.')
       connection = null
     } else if (changesCredentials) {
       const base = providerBase(body.base_url)
@@ -143,7 +143,7 @@ export class Ledger {
     } else {
       check(body.profile !== undefined, 'Choose a provider setting to save.')
     }
-    if (body.use_wrangler === true || body.profile === null) {
+    if (body.use_config === true || body.profile === null) {
       this.run('DELETE FROM model_profile WHERE id=1')
     } else if (body.profile !== undefined) {
       const profile = modelProfile(body.profile)

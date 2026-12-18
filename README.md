@@ -115,7 +115,7 @@ In a second terminal, run `cargo run -p agent-runner --example drive -- "Create 
 
 ### Run the Worker without a container engine
 
-`wrangler dev` needs Docker to run containers. To work on the Worker and session logic without it, put the secrets in `.dev.vars`, start a runner by hand and point every session at it:
+`cf dev` needs Docker to run containers. To work on the Worker and session logic without it, put the secrets in `.dev.vars`, start a runner by hand and point every session at it:
 
 ```sh
 cat > .dev.vars <<'EOF'
@@ -127,15 +127,15 @@ EOF
 AGENT_CONFIG_DIR="$PWD/containers/agent" RUNNER_AGENT_BIN="$PWD/containers/agent/pi/main.mjs" \
   RUNNER_LISTEN=127.0.0.1:8080 RUNNER_WORK_DIR=/tmp/agent/work RUNNER_RUNTIME_DIR=/tmp/agent/run \
   cargo run -p agent-runner &
-npx wrangler dev --enable-containers=false \
+npx cf dev -- --enable-containers=false \
   --var DEV_RUNNER_URL:http://127.0.0.1:8080 --var ALLOWED_TG_USERS:'*'
 ```
 
-Git ignores `.dev.vars`. Secrets given with `--var` instead work too, but `wrangler dev` then warns that the ones `[secrets]` in `wrangler.toml` requires are missing. Without a `.dev.vars` it looks for them in the shell's environment, and there a variable with the name of one under `[vars]` takes that one's place.
+Git ignores `.dev.vars`. Secrets given with `--var` instead work too, but `cf dev` then warns that the ones declared with `bindings.secret()` in `cloudflare.config.ts` are missing. Without a `.dev.vars` it looks for them in the shell's environment, and there a variable with the name of one declared with `bindings.text()` takes that one's place.
 
 `DEV_RUNNER_URL` is for development only: every session is sent to that one runner, and nothing replaces it. A runner belongs to the session that claimed it first, so to try another chat, or a guest's session next to a chat's, restart it; a second session is told that the runner belongs to an earlier start. `/new`, `/resume` and `/rewind` only take effect on it once you restart it with an empty working directory and `AGENT_CLAUDE_SESSION_ID` set to the conversation's id. `TELEGRAM_API_BASE` redirects Bot API calls, for a mock or a self-hosted Bot API server.
 
-The MCP container can be stood in for the same way. Start what runs inside it, then add `--var DEV_MCP_URL:http://127.0.0.1:8090` to the `wrangler dev` command:
+The MCP container can be stood in for the same way. Start what runs inside it, then add `--var DEV_MCP_URL:http://127.0.0.1:8090` to the `cf dev` command:
 
 ```sh
 cargo build -p agent-mcp-example
@@ -149,18 +149,18 @@ MCP_FRONT_LISTEN=127.0.0.1:8090 MCP_FRONT_FILES_DIR=/tmp/agent/files \
 
 Needs a Workers Paid plan, the Rust toolchain and Docker or Podman for building images. The gateway build script selects the compatible version of `worker-build`.
 
-With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in front of the `wrangler deploy` command below. The wrapper adapts what podman does differently from Docker: two `build` arguments, and the image digest reported after a push, which wrangler uses to tell Cloudflare what to run. Rootless podman needs subordinate id ranges for your user (`grep "^$USER:" /etc/subuid /etc/subgid`), or installing packages inside the image build fails.
+With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in front of the `cf deploy` (or `cf build`) command below (`cf` and its `cf-wrangler` build delegate still read `WRANGLER_DOCKER_BIN`). The wrapper adapts what podman does differently from Docker: two `build` arguments, and the image digest reported after a push, which `cf` uses to tell Cloudflare what to run. Rootless podman needs subordinate id ranges for your user (`grep "^$USER:" /etc/subuid /etc/subgid`), or installing packages inside the image build fails.
 
-1. Configure `LLM_BASE_URL`, `MODEL`, `SMALL_MODEL` and `ALLOWED_TG_USERS` in the Wrangler variables as needed. Containers use the origin that receives the authenticated Telegram webhook for model and MCP requests. If a reverse proxy exposes only the webhook, set `PUBLIC_ORIGIN` to the reachable origin that serves the gateway's `/llm` and `/mcp` routes. For model-specific compaction settings, see “Long conversations” above.
+1. Configure `LLM_BASE_URL`, `MODEL`, `SMALL_MODEL` and `ALLOWED_TG_USERS` in `cloudflare.config.ts` as needed. Containers use the origin that receives the authenticated Telegram webhook for model and MCP requests. If a reverse proxy exposes only the webhook, set `PUBLIC_ORIGIN` to the reachable origin that serves the gateway's `/llm` and `/mcp` routes. For model-specific compaction settings, see “Long conversations” above.
 2. Create the bucket and set the secrets:
    ```sh
-   npx wrangler r2 bucket create agent-worker-state
-   npx wrangler secret put TELEGRAM_BOT_TOKEN
-   npx wrangler secret put TELEGRAM_WEBHOOK_SECRET   # any random string
-   npx wrangler secret put LLM_API_KEY               # for a Wrangler-managed model provider
-   npx wrangler secret put SESSION_TOKEN_SECRET      # a random string of 16 characters or more
+   npx cf r2 buckets create --name agent-worker-state
+   npx cf workers secrets update TELEGRAM_BOT_TOKEN --type secret_text
+   npx cf workers secrets update TELEGRAM_WEBHOOK_SECRET --type secret_text   # any random string
+   npx cf workers secrets update LLM_API_KEY --type secret_text               # for a config-managed model provider
+   npx cf workers secrets update SESSION_TOKEN_SECRET --type secret_text      # a random string of 16 characters or more
    ```
-3. If you enabled billing and want to enter your provider credentials in the dashboard, omit `LLM_BASE_URL` and remove `LLM_API_KEY` from `[secrets].required`. Run `npx wrangler deploy`. It requires every secret named under `[secrets]` in `wrangler.toml`. The first deploy builds and pushes both images, which takes a few minutes. The agent image sets the modes of the files it takes from the checkout itself, so you can close `containers/agent/system.md` or a skill to the other users of the machine you build on; the agent, which is not root in its container, reads them all the same.
+3. If you enabled billing and want to enter your provider credentials in the dashboard, omit `LLM_BASE_URL` and remove `LLM_API_KEY: bindings.secret()` from `cloudflare.config.ts`. Run `npx cf deploy` (or `npm run deploy`; you can also upload secrets during deploy with `--secrets-file <path>`). It requires every secret declared with `bindings.secret()` in `cloudflare.config.ts`. The first deploy builds and pushes both images, which takes a few minutes. The agent image sets the modes of the files it takes from the checkout itself, so you can close `containers/agent/system.md` or a skill to the other users of the machine you build on; the agent, which is not root in its container, reads them all the same.
 4. Set the shell variable `GATEWAY_URL` to the deployed Worker's public HTTPS origin and register the webhook with the same secret.
    ```sh
    curl "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/setWebhook" \
@@ -175,7 +175,7 @@ With podman, put `WRANGLER_DOCKER_BIN="$PWD/containers/docker-via-podman"` in fr
 
 With billing enabled, open **Admin → Model provider** and choose **OpenAI**, **Anthropic (Claude)**, **xAI (Grok)**, **DeepSeek**, or **Custom compatible provider**. Each named preset fills in the endpoint, API protocol and authentication header. Enter the exact model ID available to your API account and its key. You can edit the suggested values and allow a secondary model. Saving takes effect for the next chat turn, including in a warm conversation. Existing history and files carry forward.
 
-Wrangler can also supply the model, protocol, authentication style and credentials. You can override just the model settings against an inherited connection, or use dashboard credentials with Wrangler model settings. **Use Wrangler settings** restores the deployment configuration. A dashboard-only deployment can omit the URL and remove `LLM_API_KEY` from the gateway’s `[secrets].required` list.
+The deployment config (`cloudflare.config.ts`) can also supply the model, protocol, authentication style and credentials. You can override just the model settings against an inherited connection, or use dashboard credentials with deployment model settings. **Use deployment settings** restores the deployment configuration. A dashboard-only deployment can omit the URL and remove `LLM_API_KEY` from the gateway’s `bindings.secret()` declarations.
 
 | Provider API | `LLM_API_FORMAT` | Model endpoint |
 | --- | --- | --- |
@@ -207,26 +207,23 @@ The container's disk and memory are lost when it stops (`MCP_IDLE_TTL_SECS` afte
 Keep your server's credentials out of the image: whoever can pull an image has what was copied into it. Make each one a secret of this Worker:
 
 ```sh
-npx wrangler secret put MY_SERVER_TOKEN
+npx cf workers secrets update MY_SERVER_TOKEN --type secret_text
 ```
 
-and list their names, comma separated, in the `MCP_CONTAINER_ENV` line that `wrangler.toml` already has under `[vars]`:
+and list their names, comma separated, in the `MCP_CONTAINER_ENV` line that `cloudflare.config.ts` already has under `worker.env`:
 
-```toml
-MCP_CONTAINER_ENV = "MY_SERVER_TOKEN"
+```ts
+MCP_CONTAINER_ENV: bindings.text("MY_SERVER_TOKEN"),
 ```
 
-Name them under `[secrets]` in the same file as well, so that `wrangler deploy` refuses to deploy while one is not set, and `wrangler dev` passes them on from `.dev.vars`:
+Declare them with `bindings.secret()` in `worker.env` in the same file as well, so that `cf deploy` refuses to deploy while one is not set, and `cf dev` passes them on from `.dev.vars`:
 
-```toml
-[secrets]
-required = [
-  "TELEGRAM_BOT_TOKEN",
-  "TELEGRAM_WEBHOOK_SECRET",
-  "LLM_API_KEY",
-  "SESSION_TOKEN_SECRET",
-  "MY_SERVER_TOKEN",
-]
+```ts
+TELEGRAM_BOT_TOKEN: bindings.secret(),
+TELEGRAM_WEBHOOK_SECRET: bindings.secret(),
+LLM_API_KEY: bindings.secret(),
+SESSION_TOKEN_SECRET: bindings.secret(),
+MY_SERVER_TOKEN: bindings.secret(),
 ```
 
 The MCP container is then started with each of them as an environment variable of the same name, and `mcp-front` passes them on to your server. They are read anew at every start, so a changed secret is in the next container; one that is running keeps the values it was started with until it stops. If one is missing, empty or not text, or is one of the Worker's own secrets, the container is not started at all: requests get a 503 and the log says which variable it was. The agent containers get none of them. A credential that is a file has to become text for this, which is at most 5 KB a secret; your server then writes it back to a file when it starts.
@@ -280,7 +277,7 @@ The image has Debian's `chromium-headless-shell` and not the whole browser. It i
 
 Pictures are what would not fit. Chromium keeps every picture of a page in memory unpacked, at four bytes to the pixel, until the PDF is written: a report with thirty pictures from a chat took 930 MB. So `md2pdf` gives Chromium a smaller copy of any picture that has more pixels than paper can show (`fitted` in the script, with Pillow). A picture gets two million pixels at most, and less in a document of more than sixteen, because all of them share 32 million. That report then takes 400 MB, and its PDF is 4 MB and not 35. The copies are temporary and the files in `/work` are only read. A photograph stays a JPEG and is turned the way the camera was held; anything else becomes a PNG and keeps what can be seen through. A picture that cannot be read at all in the memory there is, one of more than 40 million pixels that is not a JPEG, is refused with a message for the agent.
 
-What is left is the text, at some 3 MB for a page of tables: 270 MB for five pages and 460 MB for seventy. A report of well over a hundred pages is therefore where `basic` ends; `AGENT_INSTANCE_TYPE = "standard-1"` in `wrangler.toml` has 4 GiB. Should memory run out all the same, Chromium has marked its renderer as the first process for the kernel to end, and `md2pdf` then tells the agent that the PDF could not be made. These numbers were measured with Debian's packages in a container on a desktop machine, where nothing limits its memory, not on Cloudflare.
+What is left is the text, at some 3 MB for a page of tables: 270 MB for five pages and 460 MB for seventy. A report of well over a hundred pages is therefore where `basic` ends; `AGENT_INSTANCE_TYPE: bindings.text("standard-1")` in `cloudflare.config.ts` has 4 GiB. Should memory run out all the same, Chromium has marked its renderer as the first process for the kernel to end, and `md2pdf` then tells the agent that the PDF could not be made. These numbers were measured with Debian's packages in a container on a desktop machine, where nothing limits its memory, not on Cloudflare.
 
 The PDF tool allows 300 seconds per document. Pi gives a standalone PDF command 330 seconds, including startup and cleanup. The user can stop a running turn with `/stop`.
 
@@ -293,8 +290,8 @@ To try a change without building the image, install Chromium or Chrome and Pytho
 | Variable | Default | |
 |---|---|---|
 | `PUBLIC_ORIGIN` | Origin of the authenticated Telegram webhook | Optional address for containers to call the gateway's model and MCP routes |
-| `LLM_BASE_URL`, `LLM_API_KEY` | required for model calls unless saved in the dashboard | Provider base URL and its API key. Store the Wrangler key as a secret. |
-| `LLM_API_FORMAT` | `anthropic-messages` | Wrangler protocol. The dashboard can select Anthropic Messages, OpenAI Chat Completions or OpenAI Responses. |
+| `LLM_BASE_URL`, `LLM_API_KEY` | required for model calls unless saved in the dashboard | Provider base URL and its API key. Store the deployment key as a secret. |
+| `LLM_API_FORMAT` | `anthropic-messages` | Deployment protocol. The dashboard can select Anthropic Messages, OpenAI Chat Completions or OpenAI Responses. |
 | `LLM_AUTH_STYLE` | `bearer` | `bearer` or `x-api-key`. The dashboard model settings can override this. |
 | `MODEL`, `SMALL_MODEL` | deployment-specific | Set `MODEL` to the upstream model ID. `SMALL_MODEL` is an optional secondary ID allowed by the proxy. |
 | `ALLOWED_TG_USERS` | nobody | Admission with billing disabled. Comma-separated user IDs or `*`. The billing dashboard controls admission when enabled |

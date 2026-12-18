@@ -25,10 +25,11 @@ rustc-ice-*.txt
 
 # Cloudflare Worker build output and local state
 /crates/gateway/build
-.wrangler
+.cloudflare
 .dev.vars
+.dev.vars.*
 
-# wrangler is installed locally through npm
+# cf and its bundler dependencies are installed locally through npm
 node_modules
 
 .worktrees/

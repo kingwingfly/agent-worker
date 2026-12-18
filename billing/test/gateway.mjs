@@ -197,7 +197,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
     assert.deepEqual(request.body.context_management,context)
   }
   assert.equal(models.at(-1).body.max_tokens,6)
-  await setProvider({use_wrangler:true})
+  await setProvider({use_config:true})
   for(let i=0;i<25;i++){
     const detail=await (await mf.dispatchFetch('https://bill.test/admin/api/users/'+person)).json()
     if(detail.billable_tokens===10) break
@@ -340,7 +340,7 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   const discovery = 'https://agent.test/llm/config'
   const selection = () => chat.fetch(discovery,{headers})
   assert.equal((await chat.fetch(discovery)).status,401)
-  await setProvider({use_wrangler:true})
+  await setProvider({use_config:true})
   const inherited = {provider:'custom',api_format:'anthropic-messages',auth_style:'x-api-key',model:'custom/large',small_model:''}
   await setProvider({profile:inherited})
   assert.deepEqual(await (await selection()).json(),{api_format:'anthropic-messages',model:'custom/large'})
@@ -385,6 +385,6 @@ test('compiled gateway enforces cross-chat quota, pays out Stars receipts and pr
   assert.equal(models.at(-1).body.max_tokens,50)
   assert.equal(models.at(-1).host,'model.test')
   assert.equal(models.at(-1).auth,'Bearer test-model-key')
-  await setProvider({use_wrangler:true})
+  await setProvider({use_config:true})
   assert.equal((await respond(input)).status,503)
 })

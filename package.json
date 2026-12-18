@@ -1,9 +1,21 @@
 {
+  "type": "module",
   "scripts": {
+    "build": "cf build",
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "build:billing": "cf build --mode billing",
+    "dev:billing": "cf dev --mode billing",
+    "deploy:billing": "cf deploy --mode billing",
     "test:billing": "node --test billing/test/*.test.mjs"
   },
   "devDependencies": {
-    "miniflare": "5.20261006.1-alpha",
-    "wrangler": "^4.149.0"
+    "cf": "^1.1.0",
+    "miniflare": "^5.20261216.0",
+    "wrangler": "^4.176.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261216.1": true
   }
 }

@@ -174,7 +174,7 @@
       <div class="page-heading"><div><h1>Deposit addresses</h1></div></div>
       <form id="deposit-form">
         <fieldset id="deposit-fields" disabled>
-          <p class="section-intro">Set either address here without editing Wrangler. A saved blank turns that network off. After setup, open chat in <a href="#settings">Plan settings</a>. Issued invoices keep their original destination.</p>
+          <p class="section-intro">Set either address here without editing the Worker config. A saved blank turns that network off. After setup, open chat in <a href="#settings">Plan settings</a>. Issued invoices keep their original destination.</p>
           <p class="summary-line" id="deposit-mode" role="status"></p>
           <section class="panel stack">
             <div class="section-heading"><h2>Ethereum mainnet</h2><span id="eth-status"></span></div>
@@ -197,7 +197,7 @@
           <p class="summary-line" id="provider-source" role="status"></p>
           <label>Provider preset
             <select name="preset">
-              <option value="">Use Wrangler model settings</option>
+              <option value="">Use deployment model settings</option>
               <option value="openai">OpenAI</option><option value="anthropic">Anthropic (Claude)</option>
               <option value="xai">xAI (Grok)</option><option value="deepseek">DeepSeek</option>
               <option value="custom">Custom compatible provider</option>
@@ -225,7 +225,7 @@
           <p class="hint" id="provider-key-hint"></p>
           <div class="actions">
             <button>Save provider</button>
-            <button type="submit" class="secondary" id="provider-wrangler" formnovalidate hidden>Use Wrangler settings</button>
+            <button type="submit" class="secondary" id="provider-config" formnovalidate hidden>Use deployment settings</button>
           </div>
         </fieldset>
       </form>
