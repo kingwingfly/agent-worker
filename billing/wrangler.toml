@@ -1,7 +1,9 @@
 name = "agent-worker-billing"
 main = "src/worker.js"
 compatibility_date = "2026-10-01"
-workers_dev = true
+# Do not expose <name>.<subdomain>.workers.dev; serve from a custom domain instead:
+#   routes = [{ pattern = "billing.example.com", custom_domain = true }]
+workers_dev = false
 preview_urls = false
 
 # Local Wrangler requests simulate a successful Access sign-in.

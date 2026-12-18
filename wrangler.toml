@@ -1,9 +1,9 @@
 name = "agent-worker"
 main = "crates/gateway/build/index.js"
 compatibility_date = "2026-10-01"
-# Serve at <name>.<subdomain>.workers.dev. For a custom domain, set this to false and add:
+# Do not expose <name>.<subdomain>.workers.dev; serve from a custom domain instead:
 #   routes = [{ pattern = "agent.example.com", custom_domain = true }]
-workers_dev = true
+workers_dev = false
 # No per-version preview URLs: each would be one more public address for the same Worker.
 preview_urls = false
 
